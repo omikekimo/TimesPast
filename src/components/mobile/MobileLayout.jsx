@@ -236,7 +236,14 @@ export default function MobileLayout({
             onSelectEvent={e => { handleNavigate(e); closeSheet(); }}
             pickingLocation={pickingLocation}
             onStartPickLocation={() => setPickingLocation(p => ({ ...p, active: !p.active, lat: null, lng: null }))}
-            onAddPin={pin => { onAddPin(pin); closeSheet(); }}
+            showAddPinForm={activeSheet === SHEETS.ADD_PIN}
+onToggleAddPinForm={() =>
+  openSheet(
+    activeSheet === SHEETS.ADD_PIN
+      ? SHEETS.TIMELINE
+      : SHEETS.ADD_PIN
+  )
+}
             onClearAll={handleClearAllPins}
             groups={groups}
             onCreateGroup={handleCreateGroup}

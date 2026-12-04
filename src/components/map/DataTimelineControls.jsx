@@ -2,13 +2,13 @@ import React, { useState } from "react";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Clock, Grab, Layers, TableProperties, Trash2, FolderPlus, CalendarDays, ZoomIn, MapPin } from "lucide-react";
-import AddPinForm from "./AddPinForm";
-import DraggablePanel from "../ui/DraggablePanel";
+
+
 import { motion } from "framer-motion";
 import DataLayerPanel from "./DataLayerPanel";
 import DataSpreadsheetPanel from "./DataSpreadsheetPanel";
 import TimelineSlider from "./TimelineSlider";
-import PinpointerTimePicker from "./PinpointerTimePicker";
+
 import { formatTimelineDisplay } from "../../lib/timelineUtils";
 
 export default function DataTimelineControls({
@@ -23,7 +23,10 @@ export default function DataTimelineControls({
   onDeleteEvent,
   onHoverEvent,
   onImportEvents,
-  onAddPin,
+  showPreciseTimePicker,
+  onTogglePreciseTimePicker,
+  showAddPinForm,
+  onToggleAddPinForm,
   onEditEvent,
   onSelectEvent,
   pickingLocation,
@@ -47,8 +50,7 @@ export default function DataTimelineControls({
   hiddenWeatherTrackKeys,
 }) {
     const [rightTab, setRightTab]                       = useState("layers"); // "layers" | "spreadsheet"
-  const [showPreciseTimePicker, setShowPreciseTimePicker] = useState(false);
-  const [showAddPinForm, setShowAddPinForm]           = useState(false);
+
   const [zoomToFitTrigger, setZoomToFitTrigger]       = useState(0);
   const visibleCount = events.filter(e => !hiddenEventIds?.has(e.id)).length;
 
@@ -58,27 +60,8 @@ export default function DataTimelineControls({
       animate={{ opacity: 1, y: 0 }}
       className={className}
     >
-           <div className="relative">
-        {showPreciseTimePicker && pinYear !== undefined && (
-          <DraggablePanel initialPosition={{ x: 60, y: -400 }} dragHandleClassName="drag-handle">
-            <PinpointerTimePicker
-              pinYear={pinYear}
-              onPinYearChange={onPinYearChange}
-              onClose={() => setShowPreciseTimePicker(false)}
-            />
-          </DraggablePanel>
-        )}
-        {showAddPinForm && (
-          <DraggablePanel initialPosition={{ x: 60, y: -580 }} dragHandleClassName="drag-handle">
-            <AddPinForm
-              onClose={() => setShowAddPinForm(false)}
-              onAdd={onAddPin}
-              pickingLocation={pickingLocation}
-              onStartPickLocation={onStartPickLocation}
-              groups={groups}
-            />
-          </DraggablePanel>
-        )}
+           <div>
+
         <Card className={`elegant-shadow bg-white/95 backdrop-blur-sm border-0 ${rightTab === "spreadsheet" ? "w-[90rem]" : "w-[58rem]"}`}
           style={{ transition: "width 0.3s ease" }}
         >
@@ -98,7 +81,7 @@ export default function DataTimelineControls({
             <div className="flex items-center gap-1">
               {pinYear !== undefined && (
                 <button
-                  onClick={() => setShowPreciseTimePicker(p => !p)}
+                  onClick={onTogglePreciseTimePicker}
                   className={`flex items-center gap-1 text-xs px-2 py-1 rounded-md transition-colors ${
                     showPreciseTimePicker
                       ? 'bg-orange-100 text-orange-700 hover:bg-orange-200'
@@ -121,7 +104,7 @@ export default function DataTimelineControls({
             {/* Right: data controls (blue / red) */}
             <div className="flex items-center gap-1">
               <button
-                onClick={() => setShowAddPinForm(p => !p)}
+                onClick={onToggleAddPinForm}
                 className={`flex items-center gap-1 text-xs px-2 py-1 rounded-md transition-colors ${
                   showAddPinForm
                     ? 'bg-blue-100 text-blue-700 hover:bg-blue-200'

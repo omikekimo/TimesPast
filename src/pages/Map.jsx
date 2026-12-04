@@ -50,6 +50,9 @@ import { floatYearToISOString }   from '../lib/timelineUtils';
 import { useCommandRunner }   from '@/hooks/useCommandRunner';
 import { connectCommandSocket } from '@/lib/wsClient';
 
+import AddPinForm from "../components/map/AddPinForm";
+import PinpointerTimePicker from "../components/map/PinpointerTimePicker";
+
 // Fix for default markers in react-leaflet
 fixLeafletIcons();
 
@@ -128,6 +131,9 @@ function MapPageInner() {
     const [selectedTileId, setSelectedTileId] = useState(() => {
     return localStorage.getItem('timespast_tile') || DEFAULT_TILE_ID;
   });
+
+    const [showPreciseTimePicker, setShowPreciseTimePicker] = useState(false);
+    const [showAddPinForm, setShowAddPinForm] = useState(false);
 
   const handleTileChange = (id) => {
     setSelectedTileId(id);
@@ -494,7 +500,7 @@ function MapPageInner() {
             onEditEvent={handlers.handleEditEvent} onSelectEvent={handlers.handleNavigate}
             pickingLocation={pickingLocation} onRenameGroup={handlers.handleRenameGroup}
             onStartPickLocation={() => setPickingLocation(p => ({ ...p, active: !p.active, lat: null, lng: null }))}
-            onAddPin={handlers.handleAddPin}
+
             onClearAll={handlers.handleClearAllPins}
             groups={groups} onCreateGroup={handlers.handleCreateGroup}
             onImportEvents={handlers.handleImportEvents}
@@ -518,8 +524,59 @@ function MapPageInner() {
             onWeatherTrackRemove={handlers.handleWeatherTrackRemove}
             onWeatherTrackToggleVisible={handleWeatherTrackToggleVisible}
             hiddenWeatherTrackKeys={hiddenWeatherTrackKeys}
+            showPreciseTimePicker={showPreciseTimePicker}
+            onTogglePreciseTimePicker={() =>
+              setShowPreciseTimePicker(open => !open)
+              }
+            showAddPinForm={showAddPinForm}
+            onToggleAddPinForm={() =>
+              setShowAddPinForm(open => !open)
+              }
           />
         </DraggablePanel>
+
+        {/* Floating tools are map-level siblings, not children of the timeline panel. */}
+
+{showPreciseTimePicker && (
+  <DraggablePanel
+    initialPosition={{
+      x: 430,
+      y: Math.max(80, window.innerHeight - 620)
+    }}
+    dragHandleClassName="drag-handle"
+  >
+    <PinpointerTimePicker
+      pinYear={pinYear}
+      onPinYearChange={setPinYear}
+      onClose={() => setShowPreciseTimePicker(false)}
+    />
+  </DraggablePanel>
+)}
+
+{showAddPinForm && (
+  <DraggablePanel
+    initialPosition={{
+      x: 24,
+      y: Math.max(80, window.innerHeight - 680)
+    }}
+    dragHandleClassName="drag-handle"
+  >
+    <AddPinForm
+      onClose={() => setShowAddPinForm(false)}
+      onAdd={handlers.handleAddPin}
+      pickingLocation={pickingLocation}
+      onStartPickLocation={() =>
+        setPickingLocation(p => ({
+          ...p,
+          active: !p.active,
+          lat: null,
+          lng: null
+        }))
+      }
+      groups={groups}
+    />
+  </DraggablePanel>
+)}
 
         {currentView === 'map' ? (
           <MapContainer
