@@ -4,6 +4,10 @@ import { X, Users, Calendar, Search, Terminal, Info, Layers } from 'lucide-react
 import PeopleSearch from '../layers/PeopleSearch';
 import CustomQueryPanel from '../layers/CustomQueryPanel';
 import EventSearchPanel from '../layers/EventSearch';
+import OrganisationSearch from '../layers/OrganisationSearch';
+import LivingEntitiesSearch from '../layers/LivingEntitiesSearch';
+import PhenomenaSearch from '../layers/PhenomenaSearch';
+import ArtificialAgentsSearch from '../layers/ArtificialAgentsSearch';
 import LayerSwitcher from '../layers/LayerSwitcher';
 import AboutPanel from "../ui/AboutPanel";
 import SessionPanel from "../session/SessionPanel";
@@ -43,6 +47,12 @@ export default function MobileDrawer({
   onSparqlSearch,
   onCustomQuery,
   onEventSearch,
+  onOrgSearch,
+  onLivingEntitySearch,
+  onSpeciesRange,
+  onPhenomenaSearch,
+  onPhenomenaSpread,
+  onArtificialAgentSearch,
   isSearching,
   selectedCategories,
   onCategoryChange,
@@ -67,7 +77,7 @@ export default function MobileDrawer({
           {/* Drawer panel */}
           <motion.div
             className="fixed top-0 left-0 bottom-0 z-[810] bg-white shadow-2xl overflow-y-auto"
-            style={{ width: '100vw', maxWidth: 420 }}
+            style={{ width: '100vw', maxWidth: 340 }}
             initial={{ x: '-100%' }}
             animate={{ x: 0 }}
             exit={{ x: '-100%' }}
@@ -115,6 +125,54 @@ export default function MobileDrawer({
                 />
               </DrawerSection>
             )}
+
+                        {/* Organisations search */}
+            {activeLayers.includes('organisations') && (
+              <DrawerSection title="Organisation Search">
+                <OrganisationSearch
+                  onSearch={onOrgSearch}
+                  onProfile={() => {}}
+                  isSearching={isSearching}
+                />
+              </DrawerSection>
+            )}
+
+            {/* Living Entities search */}
+            {activeLayers.includes('livingEntities') && (
+              <DrawerSection title="Living Entities Search">
+                <LivingEntitiesSearch
+                  onSearch={onLivingEntitySearch}
+                  onSpeciesRange={onSpeciesRange}
+                  onProfile={() => {}}
+                  isSearching={isSearching}
+                />
+              </DrawerSection>
+            )}
+
+            {/* Phenomena search */}
+            {activeLayers.includes('phenomena') && (
+              <DrawerSection title="Phenomena Search">
+                <PhenomenaSearch
+                  onSearch={onPhenomenaSearch}
+                  onSpread={onPhenomenaSpread}
+                  isSearching={isSearching}
+                />
+              </DrawerSection>
+            )}
+
+            {/* Artificial Agents search */}
+            {activeLayers.includes('artificialAgents') && (
+              <DrawerSection title="Artificial Agents Search">
+                <ArtificialAgentsSearch
+                  onSearch={onArtificialAgentSearch}
+                  onConceptSearch={onArtificialAgentSearch}
+                  onProfile={() => {}}
+                  onStatements={() => {}}
+                  isSearching={isSearching}
+                />
+              </DrawerSection>
+            )}
+
 
             {/* Custom query */}
             {activeLayers.includes('customQueries') && (

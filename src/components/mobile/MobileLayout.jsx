@@ -47,6 +47,10 @@ export default function MobileLayout({
   hoveredEventId, setHoveredEventId,
   markerRefs,
   handleSparqlSearch, handleCustomQuery, handleEventSearch,
+  handleOrgSearch,
+  handleLivingEntitySearch, handleSpeciesRange,
+  handlePhenomenaSearch, handlePhenomenaSpread,
+  handleArtificialAgentSearch,
   handleToggleVisible, handleToggleLock, handleEditEvent,
   handleDeleteEvent, handleClearAllPins, handleCreateGroup,
   handleNavigate, handleRenameGroup,
@@ -195,6 +199,12 @@ export default function MobileLayout({
         onSparqlSearch={handleSparqlSearch}
         onCustomQuery={handleCustomQuery}
         onEventSearch={handleEventSearch}
+        onOrgSearch={handleOrgSearch}
+        onLivingEntitySearch={handleLivingEntitySearch}
+        onSpeciesRange={handleSpeciesRange}
+        onPhenomenaSearch={handlePhenomenaSearch}
+        onPhenomenaSpread={handlePhenomenaSpread}
+        onArtificialAgentSearch={handleArtificialAgentSearch}
         isSearching={isSearching}
         selectedTileId={selectedTileId}
         onTileChange={onTileChange}

@@ -32,6 +32,7 @@ import QueryResultsViewer from '../components/ui/QueryResultsViewer';
 import OrganisationSearch from '../components/layers/OrganisationSearch';
 import LivingEntitiesSearch from '../components/layers/LivingEntitiesSearch';
 import PhenomenaSearch from '../components/layers/PhenomenaSearch';
+import WeatherSearch from '../components/layers/WeatherSearch';
 import ProfileViewer from '../components/ui/ProfileViewer';
 import ImageViewer from '../components/ui/ImageViewer';
 
@@ -41,6 +42,9 @@ import EditPinModal from "../components/map/EditPinModal";
 import NoteConstructor from "../components/ui/NoteConstructor";
 
 import ArtificialAgentsSearch from '../components/layers/ArtificialAgentsSearch';
+
+import { deriveWeatherContours } from '@/lib/weatherContourUtils';
+import { floatYearToISOString }   from '../lib/timelineUtils';
 
 //import { useConsole }         from '@/components/console/ConsoleContext';
 import { useCommandRunner }   from '@/hooks/useCommandRunner';
@@ -111,6 +115,12 @@ function MapPageInner() {
   const [profileData, setProfileData]   = useState(null);
   const [polygons, setPolygons]         = useState([]);
   const [pinYear, setPinYear]           = useState(new Date().getFullYear());
+  const [weatherTrackCache, setWeatherTrackCache]           = useState({});
+    // weatherTrackCache: { [trackKey]: { label, lat, lng, loading, progress, gridPoints, boundary } }
+  const [weatherPolygons, setWeatherPolygons]               = useState([]);
+  const [weatherActiveVariables, setWeatherActiveVariables] = useState(['rain', 'wind', 'temperature']);
+  const [weatherShowBoundary, setWeatherShowBoundary]       = useState(false);
+  const [hiddenWeatherTrackKeys, setHiddenWeatherTrackKeys]   = useState(new Set());
   const [notes, setNotes] = useState([]);
   const [editingPin, setEditingPin] = useState(null);
   const [noteTarget, setNoteTarget] = useState(null);
@@ -142,7 +152,8 @@ function MapPageInner() {
   setQueryResults,
   setProfileData,
   setPolygons,
-  con,
+  setWeatherTrackCache,
+  con
 });
 
       // ── Pending location pin: placed once the user clicks the map ────────────
@@ -210,9 +221,48 @@ function MapPageInner() {
 
   useEffect(() => { filterEvents(); }, [events, timeRange, searchQuery, activeLayers]);
 
+      // ── Rebuild weather contour polygons whenever pinYear or the track cache changes ──
+  // deriveWeatherContours finds the nearest hourly reading to pinDateTime — no API calls.
+  useEffect(() => {
+       const readyTracks = Object.entries(weatherTrackCache).filter(
+      ([trackKey, trackData]) => !trackData.loading && trackData.gridPoints && trackData.gridPoints.length > 0
+        && !hiddenWeatherTrackKeys.has(trackKey)
+    );
+
+    if (readyTracks.length === 0) {
+      setWeatherPolygons([]);
+      return;
+    }
+
+    // Convert the integer pinYear to an ISO datetime for the nearest-hourly lookup.
+    // Using Jan 1 at noon as a proxy until the timeline gains sub-year resolution.
+      const pinDateTime = floatYearToISOString(pinYear);
+
+    const allContours = [];
+    readyTracks.forEach(([trackKey, trackData]) => {
+      const contours = deriveWeatherContours(
+        trackData.gridPoints,
+        weatherActiveVariables,
+        pinDateTime,
+        trackKey
+      );
+      allContours.push(...contours);
+    });
+    setWeatherPolygons(allContours);
+  }, [pinYear, weatherTrackCache, weatherActiveVariables, hiddenWeatherTrackKeys]);
+
   const filterEvents = () => {
   setFilteredEvents(filterEventsByLayersAndTime(events, { activeLayers, timeRange, searchQuery }));
 };
+
+ const handleWeatherTrackToggleVisible = useCallback((trackKey) => {
+    setHiddenWeatherTrackKeys(prev => {
+      const next = new Set(prev);
+      if (next.has(trackKey)) next.delete(trackKey);
+      else next.add(trackKey);
+      return next;
+    });
+  }, []);
 
   const getCurrentSessionInfo = useCallback(() => ({
     eventCount: filteredEvents.length, activeLayers, timeRange, searchQuery
@@ -257,6 +307,15 @@ function MapPageInner() {
     handleSparqlSearch: handlers.handleSparqlSearch,
     handleCustomQuery: handlers.handleCustomQuery,
     handleEventSearch: handlers.handleEventSearch,
+    handleOrgSearch: handlers.handleOrgSearch,
+    handleLivingEntitySearch: handlers.handleLivingEntitySearch,
+    handleSpeciesRange: handlers.handleSpeciesRange,
+    handlePhenomenaSearch: handlers.handlePhenomenaSearch,
+    handlePhenomenaSpread: handlers.handlePhenomenaSpread,
+    handleWeatherEvent: handlers.handleWeatherEvent,
+    handleWeatherTrack: handlers.handleWeatherTrack,
+    handleWeatherLocation: handlers.handleWeatherLocation,
+    handleArtificialAgentSearch: handlers.handleArtificialAgentSearch,
     handleToggleVisible: handlers.handleToggleVisible,
     handleToggleLock: handlers.handleToggleLock,
     handleEditEvent: handlers.handleEditEvent,
@@ -365,6 +424,26 @@ function MapPageInner() {
   </DraggablePanel>
 )}
 
+        {openPanels.includes('weather') && activeLayers.includes('weather') && (
+  <DraggablePanel initialPosition={{ x: 24, y: 350 }} dragHandleClassName="drag-handle">
+    <WeatherSearch
+      onEventPin={handlers.handleWeatherEvent}
+      onLocationWeather={handlers.handleWeatherLocationHistory}
+      isSearching={isSearching}
+      activeTracks={weatherTrackCache}
+      weatherActiveVariables={weatherActiveVariables}
+      pinYear={pinYear}
+      timeRange={timeRange}
+      onTrackSetup={handlers.handleWeatherTrackSetup}
+      onTrackRemove={handlers.handleWeatherTrackRemove}
+      onActiveVariablesChange={setWeatherActiveVariables}
+      showBoundary={weatherShowBoundary}
+      onShowBoundaryChange={setWeatherShowBoundary}
+      onClose={() => setOpenPanels(prev => prev.filter(id => id !== 'weather'))}
+    />
+  </DraggablePanel>
+)}
+
 
         {openPanels.includes('artificialAgents') && activeLayers.includes('artificialAgents') && (
   <DraggablePanel initialPosition={{ x: 24, y: 350 }} dragHandleClassName="drag-handle">
@@ -421,7 +500,10 @@ function MapPageInner() {
             onImportEvents={handlers.handleImportEvents}
             pinYear={pinYear}
             onPinYearChange={setPinYear}
-            hasPinData={polygons.length > 0}
+             hasPinData={
+              polygons.length > 0 ||
+              Object.values(weatherTrackCache).some(t => !t.loading && t.gridPoints)
+            }
             notes={notes.filter(note => {
               const parentPin = note.parent_pin_id
                 ? events.find(e => e.id === note.parent_pin_id)
@@ -432,6 +514,10 @@ function MapPageInner() {
             onImportNotes={handlers.handleImportNotes}
             polygons={activeLayers.includes('livingEntities') ? polygons : []}
             onRemovePolygon={handlers.handleRemovePolygon}
+            weatherTracks={weatherTrackCache}
+            onWeatherTrackRemove={handlers.handleWeatherTrackRemove}
+            onWeatherTrackToggleVisible={handleWeatherTrackToggleVisible}
+            hiddenWeatherTrackKeys={hiddenWeatherTrackKeys}
           />
         </DraggablePanel>
 
@@ -526,6 +612,40 @@ function MapPageInner() {
                     </Marker>
                   )}
                 </React.Fragment>
+              );
+            })}
+
+                        {/* Weather isoband contours */}
+            {weatherPolygons.map((contour) => (
+              <GeoJSON
+                key={`weather-contour-${contour.trackKey}-${contour.variableName}-${pinYear}`}
+                data={contour.geojson}
+                style={(feature) => ({
+                  fillColor:   feature.properties.fillColour,
+                  fillOpacity: 0.3,
+                  color:       feature.properties.strokeColour,
+                  opacity:     0.5,
+                  weight:      1,
+                })}
+              />
+            ))}
+
+            {/* Weather location boundary outlines */}
+            {weatherShowBoundary && Object.entries(weatherTrackCache).map(([trackKey, trackData]) => {
+              if (!trackData.boundary?.geojson) return null;
+              return (
+                <GeoJSON
+                  key={`weather-boundary-${trackKey}`}
+                  data={trackData.boundary.geojson}
+                  style={() => ({
+                    fillColor:   '#06b6d4',
+                    fillOpacity: 0.05,
+                    color:       '#06b6d4',
+                    opacity:     0.8,
+                    weight:      2,
+                    dashArray:   '6, 4',
+                  })}
+                />
               );
             })}
 

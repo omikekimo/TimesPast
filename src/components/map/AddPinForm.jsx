@@ -1,21 +1,22 @@
 import React, { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
-import { MapPin, Plus, X, Crosshair } from "lucide-react";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
+import { MapPin, X, Crosshair } from "lucide-react";
 import DatePartPicker from "@/components/ui/DatePartPicker";
 import { blankDatePart, datePartToYear, PRECISION } from "@/lib/dateUtils";
 
 const PIN_TYPES = [
-  { value: "events",           label: "Event" },
-  { value: "people",           label: "Person" },
-  { value: "organisations",    label: "Organisation" },
-  { value: "livingEntities",   label: "Living Entity" },
-  { value: "artificialAgents", label: "Artificial Agent" },
-  { value: "places",           label: "Place" },
-  { value: "objects",          label: "Object" },
-  { value: "works",            label: "Work" },
-  { value: "conflicts",        label: "Conflict" },
-  { value: "phenomena",        label: "Phenomenon" },
-  { value: "weather",          label: "Weather Event" },
+  { value: "events",           label: "Events" },
+  { value: "people",           label: "People" },
+  { value: "organisations",    label: "Organisations" },
+  { value: "livingEntities",   label: "Living Entities" },
+  { value: "artificialAgents", label: "Artificial Agents" },
+  { value: "places",           label: "Places" },
+  { value: "objects",          label: "Objects" },
+  { value: "works",            label: "Works" },
+  { value: "conflicts",        label: "Conflicts" },
+  { value: "phenomena",        label: "Phenomena" },
+  { value: "weather",          label: "Weather" },
 ];
 
 const CATEGORIES_BY_TYPE = {
@@ -65,8 +66,7 @@ function dateLabelConfig(pinType) {
   }
 }
 
-export default function AddPinForm({ onAdd, pickingLocation, onStartPickLocation, groups = [] }) {
-  const [open, setOpen]                   = useState(false);
+export default function AddPinForm({ onAdd, onClose, pickingLocation, onStartPickLocation, groups = [] }) {
   const [pin, setPin]                     = useState(emptyPin);
   const [date, setDate]                   = useState(emptyDate);
   const [showEndDate, setShowEndDate]     = useState(false);
@@ -136,34 +136,30 @@ export default function AddPinForm({ onAdd, pickingLocation, onStartPickLocation
     setDate(emptyDate());
     setShowEndDate(false);
     setSelectedGroupId("");
-    setOpen(false);
+    onClose();
   };
 
   const categories  = CATEGORIES_BY_TYPE[pin.pinType] || CATEGORIES_BY_TYPE.event;
   const dateLabels  = dateLabelConfig(pin.pinType);
 
-  if (!open) {
     return (
-      <Button variant="outline" size="sm" onClick={() => setOpen(true)} className="w-full gap-2 text-xs">
-        <Plus className="w-3.5 h-3.5" /> Add Pin
-      </Button>
-    );
-  }
-
-  return (
+    <Card className="w-80 elegant-shadow bg-white/95 backdrop-blur-sm border-0">
+      <CardHeader className="pb-2 drag-handle">
+        <div className="flex items-center justify-between">
+          <span className="font-semibold text-gray-700 flex items-center gap-1">
+            <MapPin className="w-3.5 h-3.5 text-blue-500" /> New Pin
+          </span>
+          <button type="button" onClick={onClose} className="text-gray-400 hover:text-gray-700">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </CardHeader>
+      <CardContent className="pt-0">
     <form onSubmit={handleSubmit} className="space-y-2 text-xs">
-      <div className="flex items-center justify-between mb-1">
-        <span className="font-semibold text-gray-700 flex items-center gap-1">
-          <MapPin className="w-3.5 h-3.5 text-blue-500" /> New Pin
-        </span>
-        <button type="button" onClick={() => setOpen(false)} className="text-gray-400 hover:text-gray-700">
-          <X className="w-3.5 h-3.5" />
-        </button>
-      </div>
 
       {/* Pin type */}
       <div>
-        <label className="text-[10px] text-gray-500 mb-0.5 block">Type</label>
+        <label className="text-[10px] text-gray-500 mb-0.5 block">Layer</label>
         <div className="flex flex-wrap gap-1">
           {PIN_TYPES.map(t => (
             <button key={t.value} type="button" onClick={() => handleTypeChange(t.value)}
@@ -293,6 +289,8 @@ export default function AddPinForm({ onAdd, pickingLocation, onStartPickLocation
       <Button type="submit" size="sm" disabled={saving} className="w-full text-xs">
         {saving ? "Saving…" : "Place Pin"}
       </Button>
-    </form>
+       </form>
+      </CardContent>
+    </Card>
   );
 }

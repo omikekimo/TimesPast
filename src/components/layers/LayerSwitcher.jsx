@@ -22,8 +22,8 @@ const sections = [
     label: 'Occurrences',
     layers: [
       { id: 'events',        label: 'Events',           icon: Calendar,    color: 'bg-blue-100 text-blue-800',     hasSearch: true  },
-      { id: 'phenomena',     label: 'Phenomena',        icon: Zap,         color: 'bg-yellow-100 text-yellow-800', hasSearch: false },
-      { id: 'weather',       label: 'Weather',          icon: Cloud,       color: 'bg-cyan-100 text-cyan-800',     hasSearch: false },
+      { id: 'phenomena',     label: 'Phenomena',        icon: Zap,         color: 'bg-yellow-100 text-yellow-800', hasSearch: true },
+      { id: 'weather',       label: 'Weather',          icon: Cloud,       color: 'bg-cyan-100 text-cyan-800',     hasSearch: true },
       { id: 'conflicts',     label: 'Conflicts',        icon: Swords,      color: 'bg-red-100 text-red-800',       hasSearch: false },
     ],
   },

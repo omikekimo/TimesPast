@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Eye, EyeOff, Lock, Unlock, Trash2, Layers, Pencil, ChevronDown, ChevronRight, StickyNote } from "lucide-react";
+import { Eye, EyeOff, Lock, Unlock, Trash2, Layers, Pencil, ChevronDown, ChevronRight, StickyNote, Cloud, Loader2  } from "lucide-react";
 import EditPinModal from "./EditPinModal";
 
 const categoryColors = {
@@ -19,7 +19,7 @@ const categoryColors = {
   weather:          { bg: '#06b6d4', label: 'Weather'           },
 };
 
-// ── Group header with rename ──────────────────────────────────────────────────
+// --- Group header with rename------------------------------------------------
 function GroupHeader({ groupName, color, count, collapsed, onToggle, onRename }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft]     = useState(groupName);
@@ -60,7 +60,7 @@ function GroupHeader({ groupName, color, count, collapsed, onToggle, onRename })
   );
 }
 
-// ── Child note row (indented under parent pin) ────────────────────────────────
+// -- Child note row (indented under parent pin) --------------------------------
 function NoteRow({ note, onSelectNote }) {
   return (
     <div
@@ -80,7 +80,7 @@ function NoteRow({ note, onSelectNote }) {
   );
 }
 
-// ── Main component ────────────────────────────────────────────────────────────
+// -- Main component ------------------------------------------------------------
 export default function DataLayerPanel({
   events,
   notes = [],
@@ -99,11 +99,15 @@ export default function DataLayerPanel({
   onRenameGroup,
   polygons = [],
   onRemovePolygon,
+  weatherTracks = {},
+  onWeatherTrackRemove,
+  onWeatherTrackToggleVisible,
+  hiddenWeatherTrackKeys = new Set(),
 }) {
   const [editingEvent, setEditingEvent] = useState(null);
   const [collapsed, setCollapsed]       = useState({});
 
-  if (events.length === 0 && notes.length === 0 && polygons.length === 0) {
+  if (events.length === 0 && notes.length === 0 && polygons.length === 0 && Object.keys(weatherTracks).length === 0) {
     return (
       <div className="text-center py-8 text-gray-500">
         <Layers className="w-8 h-8 mx-auto mb-2 opacity-50" />
@@ -143,7 +147,7 @@ const eventIds = new Set(events.map(e => e.id));
 const attachedNotes = notes.filter(n => n.parent_pin_id && eventIds.has(n.parent_pin_id));
 const orphanNotes   = notes.filter(n => !n.parent_pin_id || !eventIds.has(n.parent_pin_id));
 
-  // ── Event row ──────────────────────────────────────────────────────────────
+  // -- Event row --------------------------------------------------------------
   const EventRow = ({ event }) => {
     const cat      = categoryColors[event.category] || { bg: "#6b7280", label: event.category };
     const isHidden = hiddenEventIds.has(event.id);
@@ -208,7 +212,7 @@ const orphanNotes   = notes.filter(n => !n.parent_pin_id || !eventIds.has(n.pare
   return (
     <div className="space-y-0.5 max-h-52 overflow-y-auto pr-1">
 
-      {/* ── Timeline groups + their pins ── */}
+      {/* -- Timeline groups + their pins -- */}
       {groupList.map(group => {
         const isCollapsed = collapsed[group.key];
         const showHeader  = groupList.length > 1 || group.key !== "__ungrouped__";
@@ -235,7 +239,7 @@ const orphanNotes   = notes.filter(n => !n.parent_pin_id || !eventIds.has(n.pare
         );
       })}
 
-      {/* ── Orphan notes (no parent pin) ── */}
+      {/* -- Orphan notes (no parent pin) -- */}
       {orphanNotes.length > 0 && (
         <div className="mt-2 pt-2 border-t border-gray-100">
           <p className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider px-1 mb-1">
@@ -247,7 +251,7 @@ const orphanNotes   = notes.filter(n => !n.parent_pin_id || !eventIds.has(n.pare
         </div>
       )}
 
-            {/* ── Range overlays (species polygons) ── */}
+            {/* -- Range overlays (species polygons) -- */}
       {polygons.length > 0 && (
         <div className="mt-2 pt-2 border-t border-gray-100">
           <p className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider px-1 mb-1">
@@ -273,6 +277,60 @@ const orphanNotes   = notes.filter(n => !n.parent_pin_id || !eventIds.has(n.pare
                 </button>
               </div>
             ))}
+          </div>
+        </div>
+      )}
+
+            {/* ── Weather tracks ── */}
+      {Object.keys(weatherTracks).length > 0 && (
+        <div className="mt-2 pt-2 border-t border-gray-100">
+          <p className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider px-1 mb-1">
+            Weather Tracks
+          </p>
+          <div className="flex flex-col gap-0.5">
+            {Object.entries(weatherTracks).map(([trackKey, trackData]) => {
+              const isHidden = hiddenWeatherTrackKeys.has(trackKey);
+              return (
+                <div key={trackKey}
+                  className="flex items-center justify-between px-2 py-1 rounded-lg hover:bg-gray-50 transition-colors">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Cloud className="w-2.5 h-2.5 flex-shrink-0 text-cyan-400" />
+                    <div className="flex-1 min-w-0">
+                      <p className="text-xs font-medium text-gray-700 truncate">{trackData.label}</p>
+                      {trackData.loading && (
+                        <p className="text-[10px] text-cyan-500">
+                          {trackData.progress?.loaded ?? 0}/{trackData.progress?.total ?? 25} points
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 flex-shrink-0 ml-2">
+                    {trackData.loading ? (
+                      <Loader2 className="w-3.5 h-3.5 text-cyan-400 animate-spin" />
+                    ) : (
+                      <>
+                        <button
+                          onClick={() => onWeatherTrackToggleVisible?.(trackKey)}
+                          className="p-1 rounded hover:bg-gray-200 transition-colors"
+                          title={isHidden ? "Show contours" : "Hide contours"}
+                        >
+                          {isHidden
+                            ? <EyeOff className="w-3.5 h-3.5 text-gray-400" />
+                            : <Eye    className="w-3.5 h-3.5 text-gray-600" />
+                          }
+                        </button>
+                        <button
+                          onClick={() => onWeatherTrackRemove?.(trackKey)}
+                          className="p-1 rounded hover:bg-red-100 transition-colors"
+                          title="Remove track">
+                          <Trash2 className="w-3 h-3 text-gray-300 hover:text-red-400" />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { X } from "lucide-react";
+import { floatYearToDateParts, datePartsToFloatYear } from "../../lib/timelineUtils";
 
 const CURRENT_YEAR = new Date().getFullYear();
 const ABS_MIN = -13800000000;
@@ -77,59 +78,150 @@ function formatYearShort(y) {
   return `${y}`;
 }
 
-// ── Window boundary YearInput boxes ──────────────────────────────────────────
-function YearInput({ value, onChange, label, otherValue, isFrom }) {
-  const [raw, setRaw]   = useState(String(Math.abs(value)));
-  const [bce, setBce]   = useState(value < 0);
-  const [error, setErr] = useState(null);
+const MONTH_NAMES_SHORT = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 
+// ── Window boundary YearInput boxes ──────────────────────────────────────────
+// span prop: current window width (windowMax - windowMin) — used to decide whether to show the hour field.
+// isHistorical: |value| < 10 000 → show DD / Mon / YYYY fields.  Geological range → year-only (unchanged).
+function YearInput({ value, onChange, label, otherValue, isFrom, span }) {
+  const isHistorical = Math.abs(value) < 10000;
+  const showHour     = isHistorical && span !== undefined && span <= 2 / 12;
+  // ── State initialisation ─────────────────────────────────────────────────
+  const [raw,   setRaw]   = useState(() => {
+    if (isHistorical) return String(Math.abs(floatYearToDateParts(value).year));
+    return String(Math.abs(Math.round(value)));
+  });
+  const [month, setMonth] = useState(() => isHistorical ? floatYearToDateParts(value).month : 1);
+  const [day,   setDay]   = useState(() => isHistorical ? floatYearToDateParts(value).day   : 1);
+  const [hour,  setHour]  = useState(() => isHistorical ? floatYearToDateParts(value).hour  : 0);
+  const [bce,   setBce]   = useState(value < 0);
+  const [error, setErr]   = useState(null);
+
+  // Sync all fields when the external value changes (e.g. slider drag)
   useEffect(() => {
-    setRaw(String(Math.abs(value)));
-    setBce(value < 0);
+    if (Math.abs(value) < 10000) {
+      const { year: dpYear, month: dpMonth, day: dpDay, hour: dpHour } = floatYearToDateParts(value);
+      setRaw(String(Math.abs(dpYear)));
+      setMonth(dpMonth);
+      setDay(dpDay);
+      setHour(dpHour);
+      setBce(dpYear < 0);
+    } else {
+      setRaw(String(Math.abs(Math.round(value))));
+      setBce(value < 0);
+      setMonth(1); setDay(1); setHour(0);
+    }
     setErr(null);
   }, [value]);
 
-  const tryCommit = (numericYear) => {
-    const capped = Math.min(numericYear, ABS_MAX);
+  // ── Commit helpers ────────────────────────────────────────────────────────
+  const tryCommit = (floatYear) => {
+    const capped = Math.min(floatYear, ABS_MAX);
     if (isFrom  && capped >= otherValue) { setErr(`Must be before ${formatYear(otherValue)}`); return; }
     if (!isFrom && capped <= otherValue) { setErr(`Must be after ${formatYear(otherValue)}`);  return; }
     setErr(null);
     onChange(capped);
   };
 
-  const commit = (overrideBce = bce) => {
-    const n = parseInt(raw, 10);
+  // Pass current field values as overrides to dodge React stale-closure issues
+  // (state hasn't updated yet when onBlur fires immediately after onChange)
+  const commitWith = (overrides = {}) => {
+    const rawStr  = overrides.rawYear !== undefined ? String(overrides.rawYear) : raw;
+    const n       = parseInt(rawStr, 10);
     if (isNaN(n) || n < 0) { setErr("Enter a positive number"); return; }
-    tryCommit(overrideBce ? -n : n);
+    const finalBce   = overrides.bce   !== undefined ? overrides.bce   : bce;
+    const finalMonth = overrides.month !== undefined ? overrides.month : month;
+    const finalDay   = overrides.day   !== undefined ? overrides.day   : day;
+    const finalHour  = overrides.hour  !== undefined ? overrides.hour  : hour;
+    const signedYear = finalBce ? -n : n;
+    tryCommit(
+      isHistorical
+        ? datePartsToFloatYear(signedYear, finalMonth, finalDay, finalHour)
+        : signedYear
+    );
   };
 
-  const handleEraToggle = (newBce) => {
-    setBce(newBce);
-    const n = parseInt(raw, 10);
-    if (!isNaN(n) && n >= 0) tryCommit(newBce ? -n : n);
-  };
+  const inputClass = (hasError) =>
+    `text-center border rounded px-1 py-0.5 text-sm font-mono focus:outline-none focus:ring-1 ${
+      hasError ? "border-red-400 focus:ring-red-400" : "border-gray-300 focus:ring-blue-400"
+    }`;
 
+  // ── Render ────────────────────────────────────────────────────────────────
   return (
-    <div className="flex flex-col items-center gap-1 min-w-[90px]">
+    <div className="flex flex-col items-center gap-1" style={{ minWidth: isHistorical ? 170 : 90 }}>
       <span className="text-[10px] text-gray-400 font-medium uppercase tracking-wider">{label}</span>
-      <input
-        type="number" min="0" value={raw}
-        onChange={e => { setRaw(e.target.value); setErr(null); }}
-        onBlur={() => commit()}
-        onKeyDown={e => e.key === "Enter" && commit()}
-        className={`w-20 text-center border rounded px-1 py-0.5 text-sm font-mono focus:outline-none focus:ring-1 ${
-          error ? "border-red-400 focus:ring-red-400" : "border-gray-300 focus:ring-blue-400"
-        }`}
-      />
+
+      {isHistorical ? (
+        // Date-mode: DD | Mon▾ | YYYY inline
+        <div className="flex items-center gap-1">
+          {/* Day */}
+          <input
+            type="number" min="1" max="31" value={day}
+            onChange={e => { setDay(parseInt(e.target.value, 10) || 1); setErr(null); }}
+            onBlur={e    => commitWith({ day: parseInt(e.target.value, 10) || 1 })}
+            onKeyDown={e => e.key === "Enter" && commitWith({ day: parseInt(e.target.value, 10) || 1 })}
+            className={`w-10 ${inputClass(error)}`}
+          />
+          {/* Month dropdown */}
+          <select
+            value={month}
+            onChange={e => {
+              const m = parseInt(e.target.value, 10);
+              setMonth(m);
+              commitWith({ month: m });
+            }}
+            className={`${inputClass(error)} cursor-pointer`}
+          >
+            {MONTH_NAMES_SHORT.map((name, i) => (
+              <option key={i} value={i + 1}>{name}</option>
+            ))}
+          </select>
+          {/* Year */}
+          <input
+            type="number" min="0" value={raw}
+            onChange={e => { setRaw(e.target.value); setErr(null); }}
+            onBlur={e    => commitWith({ rawYear: parseInt(e.target.value, 10) || 0 })}
+            onKeyDown={e => e.key === "Enter" && commitWith({ rawYear: parseInt(e.target.value, 10) || 0 })}
+            className={`w-16 ${inputClass(error)}`}
+          />
+        </div>
+      ) : (
+        // Year-only mode (geological scales)
+        <input
+          type="number" min="0" value={raw}
+          onChange={e => { setRaw(e.target.value); setErr(null); }}
+          onBlur={e    => commitWith({ rawYear: parseInt(e.target.value, 10) || 0 })}
+          onKeyDown={e => e.key === "Enter" && commitWith({ rawYear: parseInt(e.target.value, 10) || 0 })}
+          className={`w-20 ${inputClass(error)}`}
+        />
+      )}
+
+      {/* Hour field — only when window span is ≤ ~61 days */}
+      {showHour && (
+        <div className="flex items-center gap-1">
+          <span className="text-[10px] text-gray-400">Hour</span>
+          <input
+            type="number" min="0" max="23" value={hour}
+            onChange={e => { setHour(parseInt(e.target.value, 10) || 0); setErr(null); }}
+            onBlur={e    => commitWith({ hour: parseInt(e.target.value, 10) || 0 })}
+            onKeyDown={e => e.key === "Enter" && commitWith({ hour: parseInt(e.target.value, 10) || 0 })}
+            className="w-10 text-center border rounded px-1 py-0.5 text-sm font-mono border-gray-300 focus:outline-none focus:ring-1 focus:ring-blue-400"
+          />
+          <span className="text-[10px] text-gray-400">:00</span>
+        </div>
+      )}
+
+      {/* CE / BCE toggle */}
       <div className="flex gap-1 text-xs">
         <label className="flex items-center gap-0.5 cursor-pointer">
-          <input type="radio" checked={!bce} onChange={() => handleEraToggle(false)} className="accent-blue-500" /> CE
+          <input type="radio" checked={!bce} onChange={() => { setBce(false); commitWith({ bce: false }); }} className="accent-blue-500" /> CE
         </label>
         <label className="flex items-center gap-0.5 cursor-pointer">
-          <input type="radio" checked={bce}  onChange={() => handleEraToggle(true)}  className="accent-blue-500" /> BCE
+          <input type="radio" checked={bce}  onChange={() => { setBce(true);  commitWith({ bce: true  }); }} className="accent-blue-500" /> BCE
         </label>
       </div>
-      {error && <span className="text-[9px] text-red-500 text-center leading-tight max-w-[90px]">{error}</span>}
+
+      {error && <span className="text-[9px] text-red-500 text-center leading-tight max-w-[170px]">{error}</span>}
     </div>
   );
 }
@@ -296,16 +388,24 @@ function DualRangeSlider({ min, max, start, end, onChange, pinYear, onPinYearCha
 }
 
 // ── Main component ────────────────────────────────────────────────────────────
-export default function TimelineSlider({ timeRange, onTimeRangeChange, eventCount, pinYear, onPinYearChange, hasPinData }) {
+export default function TimelineSlider({ timeRange, onTimeRangeChange, eventCount, pinYear, onPinYearChange, hasPinData, zoomToFitTrigger  }) {
   const [dismissedPeriods, setDismissedPeriods] = useState(new Set());
   const [windowMin, setWindowMin] = useState(() => Math.min(timeRange.start, -3000));
   const [windowMax, setWindowMax] = useState(() => Math.max(timeRange.end, ABS_MAX));
 
-  // Keep window covering externally-driven timeRange changes
+    // Keep window covering externally-driven timeRange changes
   useEffect(() => {
     setWindowMin(prev => Math.min(prev, timeRange.start));
     setWindowMax(prev => Math.max(prev, timeRange.end));
   }, [timeRange.start, timeRange.end]);
+
+  // Zoom window to exactly the current handle range when triggered externally
+  useEffect(() => {
+    if (zoomToFitTrigger > 0) {
+      setWindowMin(timeRange.start);
+      setWindowMax(timeRange.end);
+    }
+  }, [zoomToFitTrigger]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const span = windowMax - windowMin;
   const tickScale = useMemo(() => getTickScale(span), [span]);
@@ -377,12 +477,12 @@ export default function TimelineSlider({ timeRange, onTimeRangeChange, eventCoun
 
       {/* Window bound inputs */}
       <div className="flex items-end justify-between gap-2">
-        <YearInput label="From" value={windowMin} onChange={updateWindowMin} otherValue={windowMax} isFrom={true} />
+        <YearInput label="From" value={windowMin} onChange={updateWindowMin} otherValue={windowMax} isFrom={true}  span={span} />
         <div className="flex-1 text-center">
           <div className="text-xs text-gray-500 font-medium">{formatYear(startVal)} → {formatYear(endVal)}</div>
           <div className="text-[10px] text-gray-400">{eventCount} events in range</div>
         </div>
-        <YearInput label="To" value={windowMax} onChange={updateWindowMax} otherValue={windowMin} isFrom={false} />
+        <YearInput label="To"   value={windowMax} onChange={updateWindowMax} otherValue={windowMin} isFrom={false} span={span} />
       </div>
 
       {/* Dual-handle drag slider */}

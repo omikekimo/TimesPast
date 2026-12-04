@@ -1,0 +1,112 @@
+// src/lib/openMeteoUtils.js
+// Functions that call the Open-Meteo ERA5 historical weather archive.
+// Architecture rule: ALL Open-Meteo API calls live here — not in wikidataUtils or other lib files.
+//
+// ERA5 reanalysis data: global coverage, hourly resolution, free, no API key required.
+// Available from 1940-01-01 to approximately 5 days before today.
+// Docs: https://open-meteo.com/en/docs/historical-weather-api
+//
+// IMPORTANT: The archive endpoint (archive-api.open-meteo.com) does NOT support
+// comma-separated multi-location requests. Each grid point needs its own individual
+// request. Requests are sent sequentially with a short delay to avoid rate limits.
+
+const OPEN_METEO_ARCHIVE_URL = 'https://archive-api.open-meteo.com/v1/archive';
+
+// ── Grid configuration ────────────────────────────────────────────────────────
+// 5×5 = 25 grid points, spaced GRID_STEP_DEGREES apart, centred on the tracked location.
+// At European latitudes GRID_STEP_DEGREES=3 covers roughly:
+//   East-West:   5 points × 3° × ~70 km/° ≈ 840 km
+//   North-South: 5 points × 3° × 111 km/° ≈ 1332 km
+
+const GRID_DIMENSION    = 5;   // rows and columns
+const GRID_STEP_DEGREES = 3;   // degrees between adjacent grid points
+
+// Delay between individual grid-point requests.
+// 200 ms × 25 points = 5 s of overhead. Keeps us well within Open-Meteo's rate limit.
+const REQUEST_DELAY_MS = 200;
+
+// ── Private helpers ───────────────────────────────────────────────────────────
+
+/**
+ * Build a 5×5 array of { lat, lng } objects centred on (centerLat, centerLng).
+ * Ordered top-left to bottom-right (descending latitude, ascending longitude).
+ */
+function buildGridPoints(centerLat, centerLng) {
+  const halfExtent = Math.floor(GRID_DIMENSION / 2) * GRID_STEP_DEGREES; // 2 × 3 = 6°
+  const points = [];
+  for (let rowOffset = halfExtent; rowOffset >= -halfExtent; rowOffset -= GRID_STEP_DEGREES) {
+    for (let colOffset = -halfExtent; colOffset <= halfExtent; colOffset += GRID_STEP_DEGREES) {
+      const lat    = Math.max(-90, Math.min(90, parseFloat((centerLat + rowOffset).toFixed(4))));
+      const rawLng = centerLng + colOffset;
+      const lng    = parseFloat((((rawLng + 180) % 360 + 360) % 360 - 180).toFixed(4));
+      points.push({ lat, lng });
+    }
+  }
+  return points; // always 25 points for a 5×5 grid
+}
+
+/** Pause for the given number of milliseconds. */
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+/**
+ * Fetch ERA5 hourly data for a single grid point.
+ * Returns the hourly sub-object from the API response.
+ * Throws on network or HTTP error so the caller can surface the failure.
+ */
+async function fetchSinglePointHourly(lat, lng, startDate, endDate) {
+  const url = [
+    OPEN_METEO_ARCHIVE_URL,
+    `?latitude=${lat}&longitude=${lng}`,
+    `&start_date=${startDate}&end_date=${endDate}`,
+    '&hourly=temperature_2m,precipitation,windspeed_10m',
+    '&timezone=UTC',
+  ].join('');
+
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error(`Open-Meteo archive HTTP ${response.status} for (${lat}, ${lng})`);
+  }
+  const data = await response.json();
+  // data.hourly = { time: [...], temperature_2m: [...], precipitation: [...], windspeed_10m: [...] }
+  return data.hourly;
+}
+
+// ── Public API ────────────────────────────────────────────────────────────────
+
+/**
+ * Fetch ERA5 hourly weather data for a 5×5 grid centred on the given location.
+ *
+ * Sends one request per grid point, sequentially, with a short delay between each.
+ * The archive endpoint does NOT support comma-separated multi-location URLs,
+ * so individual calls are required. Keeping the date range short (days to months)
+ * makes each response tiny and each request fast.
+ *
+ * @param {number}   centerLat            - Latitude of the tracked location
+ * @param {number}   centerLng            - Longitude of the tracked location
+ * @param {string}   startDate            - ISO date string "YYYY-MM-DD"
+ * @param {string}   endDate              - ISO date string "YYYY-MM-DD"
+ * @param {Object}   options
+ * @param {Function} [options.onProgress] - Called with (loaded, total) as individual points finish
+ * @returns {Promise<Array>} 25-item array of { lat, lng, hourly }
+ *   where hourly = { time[], temperature_2m[], precipitation[], windspeed_10m[] }
+ */
+export async function fetchGridHourlyWeather(centerLat, centerLng, startDate, endDate, { onProgress } = {}) {
+  const gridPoints  = buildGridPoints(centerLat, centerLng);
+  const totalPoints = gridPoints.length;
+  const results     = [];
+
+  for (let i = 0; i < gridPoints.length; i++) {
+    const { lat, lng } = gridPoints[i];
+
+    // Polite delay before every request except the very first
+    if (i > 0) await sleep(REQUEST_DELAY_MS);
+
+    const hourly = await fetchSinglePointHourly(lat, lng, startDate, endDate);
+    results.push({ lat, lng, hourly });
+    onProgress?.(i + 1, totalPoints);
+  }
+
+  return results;
+}

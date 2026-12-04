@@ -7,6 +7,7 @@
 
 import { useCallback } from 'react';
 import { nextGroupColor, findExistingGroup } from '@/lib/searchGroups';
+//import { fetchLocationWeather } from '@/lib/openMeteoUtils';
 import { parseSparqlDate, datePartToYear, csvStringToDate } from '@/lib/dateUtils';
 import {
   fetchEntityProperties,
@@ -25,6 +26,7 @@ import {
   LIVING_ENTITY_PROFILE_PROPS,
   buildPhenomenaSpreadPins,
   computeConvexHull,
+  resolveEntityCoordinates,
   buildArtificialAgentPins,
   ARTIFICIAL_AGENT_PROFILE_PROPS,
   resolveDeepLocationPins,
@@ -38,6 +40,8 @@ import { csvRowsToEvents } from '@/lib/csvUtils';
 import { buildSessionSnapshot, saveSessionBlob, loadSessionBlob } from '@/lib/sessionUtils';
 import { downloadJson, readJsonFile }                              from '@/lib/fileUtils';
 import { resolveWebsiteDomain, fetchRdapForDomain } from '@/lib/rdapUtils';
+import { fetchGridHourlyWeather } from '@/lib/openMeteoUtils';
+import { fetchLocationBoundary } from '@/lib/nominatimUtils';
 
 // Checks if a timeline group with this name already exists.
 // If it does, asks the user if they want to reuse it.
@@ -86,6 +90,7 @@ export function useMapHandlers({
   setQueryResults,
   setProfileData,
   setPolygons,
+  setWeatherTrackCache,
   // console context
   con,
 }) {
@@ -1108,6 +1113,322 @@ const handlePinNote = useCallback((noteId, pinId) => {
     setIsSearching(false);
   }, [setEvents, setGroups, setPolygons, setIsSearching, groups, con]);
 
+    // ── Weather — named event pin (Wikidata) ──────────────────────────────────
+
+  const handleWeatherEvent = useCallback(async (qid, label) => {
+    if (!qid) return;
+    setIsSearching(true);
+    con?.log(`[weather] event pin: ${label} (${qid})`);
+    try {
+      const eventData = await fetchEventData(qid, { con });
+      const { groupId, groupColor } = resolveGroupForSearch(label, groups);
+      const wikipediaUrl = await resolveWikipediaUrl(qid, { con });
+
+      if (!eventData) {
+        con?.warn(`[weather] no event data for "${label}"`);
+        setIsSearching(false);
+        return;
+      }
+
+      const { lat, lng, locationLabel, startDate, endDate, pointInTime } = eventData;
+
+      const makeWeatherPin = (dateRaw, suffix, descSuffix) => {
+        if (!dateRaw) return null;
+        const datePart = parseSparqlDate(dateRaw);
+        const year     = datePartToYear(datePart);
+        if (!year) return null;
+        return {
+          title:        suffix ? `${label} — ${suffix}` : label,
+          description:  `${label}${descSuffix}${locationLabel ? ` at ${locationLabel}` : ''}.`,
+          year,
+          date:         { start: datePart, end: null },
+          latitude:     lat  ?? 0,
+          longitude:    lng  ?? 0,
+          category:     'weather',
+          significance: 'global',
+          source:       'Wikidata SPARQL',
+          wikipedia_url: wikipediaUrl || '',
+        };
+      };
+
+      const rawPins = [];
+      if (pointInTime && !startDate && !endDate) {
+        const p = makeWeatherPin(pointInTime, null, '');
+        if (p) rawPins.push(p);
+      } else {
+        const pStart = makeWeatherPin(startDate, 'Start', ' — Start');
+        if (pStart) rawPins.push(pStart);
+        const pEnd = makeWeatherPin(endDate, 'End', ' — End');
+        if (pEnd) rawPins.push(pEnd);
+      }
+
+      // Fallback: coords but no date
+      if (rawPins.length === 0 && lat != null && lng != null) {
+        rawPins.push({
+          title:        label,
+          description:  `${label}${locationLabel ? ` at ${locationLabel}` : ''}. (Date could not be determined — please verify.)`,
+          year:         new Date().getFullYear(),
+          date:         { start: null, end: null },
+          latitude:     lat,
+          longitude:    lng,
+          category:     'weather',
+          significance: 'global',
+          source:       'Wikidata SPARQL',
+          wikipedia_url: wikipediaUrl || '',
+        });
+        con?.warn(`[weather] no date for "${label}" — pin placed with current year as placeholder`);
+      }
+
+      const withIds = rawPins.map((p, i) => ({
+        ...p,
+        id:           `weather_${groupId}_${i}`,
+        search_group: groupId,
+        search_color: groupColor,
+        search_query: label,
+      }));
+
+      if (withIds.length > 0) {
+        setEvents(prev => [...prev, ...withIds]);
+        setGroups(prev =>
+          prev.find(g => g.id === groupId)
+            ? prev
+            : [...prev, { id: groupId, name: label, color: groupColor }]
+        );
+        con?.success(`[weather] added ${withIds.length} pin(s) for "${label}"`);
+      } else {
+        con?.warn(`[weather] no location or date found for "${label}"`);
+      }
+    } catch (err) {
+      con?.error(`[weather] event pin failed: ${err.message}`);
+    }
+    setIsSearching(false);
+  }, [setEvents, setGroups, setIsSearching, groups, con]);
+
+  // ── Weather — storm track (Wikidata spread + convex hull) ─────────────────
+
+  const handleWeatherTrack = useCallback(async (qid, label) => {
+    if (!qid) return;
+    setIsSearching(true);
+    con?.log(`[weather] track: "${label}" (${qid})`);
+    try {
+      const [spreadResult, eventData] = await Promise.all([
+        buildPhenomenaSpreadPins(qid, label, { con }),
+        fetchEventData(qid, { con }),
+      ]);
+
+      const { pins: spreadPins, phenomenonName, wikipediaUrl } = spreadResult;
+      const { groupId, groupColor } = resolveGroupForSearch(label, groups);
+
+      // Reuse spread pins but stamp category as 'weather'
+      const allPins = spreadPins.map(p => ({ ...p, category: 'weather' }));
+
+      if (eventData?.lat != null && eventData?.lng != null) {
+        const anchorRaw  = eventData.pointInTime || eventData.startDate;
+        const anchorPart = anchorRaw ? parseSparqlDate(anchorRaw) : null;
+        const anchorYear = anchorPart ? datePartToYear(anchorPart) : new Date().getFullYear();
+        allPins.unshift({
+          title:        phenomenonName || label,
+          description:  `${phenomenonName || label}${eventData.locationLabel ? ` at ${eventData.locationLabel}` : ''}.`,
+          year:         anchorYear,
+          date:         { start: anchorPart, end: null },
+          latitude:     eventData.lat,
+          longitude:    eventData.lng,
+          category:     'weather',
+          significance: 'global',
+          source:       'Wikidata SPARQL',
+          wikipedia_url: wikipediaUrl || '',
+        });
+      }
+
+      if (!allPins.length) {
+        con?.warn(`[weather] no track data for "${label}"`);
+        setIsSearching(false);
+        return;
+      }
+
+      const withIds = allPins.map((p, i) => ({
+        ...p,
+        id:           `weather_${groupId}_${Date.now()}_${i}`,
+        search_group: groupId,
+        search_color: groupColor,
+        search_query: label,
+      }));
+
+      setEvents(prev => [...prev, ...withIds]);
+      setGroups(prev =>
+        prev.find(g => g.id === groupId)
+          ? prev
+          : [...prev, { id: groupId, name: phenomenonName || label, color: groupColor }]
+      );
+      con?.success(`[weather] added ${withIds.length} track pin(s) for "${label}"`);
+
+      const latLngPoints = withIds
+        .filter(p => p.latitude !== 0 || p.longitude !== 0)
+        .map(p => ({ lat: p.latitude, lng: p.longitude }));
+
+      const hull = computeConvexHull(latLngPoints);
+      if (hull) {
+        const hullGeoJson = {
+          type: 'FeatureCollection',
+          features: [{
+            type: 'Feature',
+            geometry: {
+              type: 'Polygon',
+              coordinates: [
+                [...hull.map(([lat, lng]) => [lng, lat]), [hull[0][1], hull[0][0]]],
+              ],
+            },
+            properties: { name: label },
+          }],
+        };
+        setPolygons(prev => [...prev, {
+          id:     `weather_${qid}_${Date.now()}`,
+          label,
+          geojson: hullGeoJson,
+          color:   groupColor,
+          source:  'weather',
+          layer:   'weather',
+        }]);
+        con?.success(`[weather] track hull polygon added (${hull.length} vertices)`);
+      }
+    } catch (err) {
+      con?.error(`[weather] track failed: ${err.message}`);
+    }
+    setIsSearching(false);
+  }, [setEvents, setGroups, setPolygons, setIsSearching, groups, con]);
+
+  // ── Weather — location history (Open-Meteo ERA5) ──────────────────────────
+
+  const handleWeatherLocation = useCallback(async (qid, label, startYear, endYear) => {
+    if (!qid) return;
+    setIsSearching(true);
+    con?.log(`[weather] location history: "${label}" ${startYear}–${endYear}`);
+    try {
+      // Resolve the place to coordinates via Wikidata
+      const coords = await resolveEntityCoordinates(qid, { con });
+      if (!coords?.lat || !coords?.lng) {
+        con?.warn(`[weather] no coordinates for "${label}" (${qid})`);
+        setIsSearching(false);
+        return;
+      }
+
+      const wikipediaUrl = await resolveWikipediaUrl(qid, { con });
+      const { groupId, groupColor } = resolveGroupForSearch(label, groups);
+
+      // Query Open-Meteo for weather extremes in the date range
+      const rawPins = await fetchLocationWeather(
+        coords.lat, coords.lng,
+        startYear, endYear,
+        label, wikipediaUrl,
+        { con }
+      );
+
+      if (!rawPins.length) {
+        con?.warn(`[weather] no weather data returned for "${label}"`);
+        setIsSearching(false);
+        return;
+      }
+
+      const withIds = rawPins.map((p, i) => ({
+        ...p,
+        id:           `weather_loc_${groupId}_${i}`,
+        search_group: groupId,
+        search_color: groupColor,
+        search_query: label,
+      }));
+
+      setEvents(prev => [...prev, ...withIds]);
+      setGroups(prev =>
+        prev.find(g => g.id === groupId)
+          ? prev
+          : [...prev, { id: groupId, name: label, color: groupColor }]
+      );
+      con?.success(`[weather] added ${withIds.length} weather extreme pin(s) for "${label}" ${startYear}–${endYear}`);
+    } catch (err) {
+      con?.error(`[weather] location history failed: ${err.message}`);
+    }
+    setIsSearching(false);
+  }, [setEvents, setGroups, setIsSearching, groups, con]);
+
+    // ── Weather track handlers ────────────────────────────────────────────────
+
+  // The cache shape is: { [trackKey]: { label, lat, lng, loading, progress, gridPoints, boundary } }
+
+    const handleWeatherTrackSetup = useCallback(async (lat, lng, displayName, startDate, endDate) => {
+    const trackKey = displayName;
+
+    setWeatherTrackCache(prev => ({
+      ...prev,
+      [trackKey]: {
+        label:      displayName,
+        lat,
+        lng,
+        loading:    true,
+        progress:   { loaded: 0, total: 9 },
+        gridPoints: null,
+        boundary:   null,
+      },
+    }));
+
+    con?.log(`[weather] starting ERA5 hourly fetch for "${displayName}" ${startDate} → ${endDate}`);
+
+    try {
+      const boundaryPromise = fetchLocationBoundary(displayName);
+
+      const gridPoints = await fetchGridHourlyWeather(lat, lng, startDate, endDate, {
+        onProgress: (loaded, total) => {
+          setWeatherTrackCache(prev => ({
+            ...prev,
+            [trackKey]: {
+              ...prev[trackKey],
+              progress: { loaded, total },
+            },
+          }));
+        },
+      });
+
+      const boundaryResult = await boundaryPromise;
+
+      setWeatherTrackCache(prev => ({
+        ...prev,
+        [trackKey]: {
+          ...prev[trackKey],
+          loading:    false,
+          gridPoints,
+          boundary:   boundaryResult,
+        },
+      }));
+
+      const hourCount = gridPoints[0]?.hourly?.time?.length ?? 0;
+      con?.log(`[weather] ERA5 hourly data ready for "${displayName}" — ${gridPoints.length} points × ${hourCount} hours`);
+    } catch (err) {
+      con?.log(`[weather] ERA5 fetch failed for "${displayName}": ${err.message}`);
+      setWeatherTrackCache(prev => {
+        const next = { ...prev };
+        delete next[trackKey];
+        return next;
+      });
+    }
+  }, [setWeatherTrackCache, con]);
+
+  const handleWeatherTrackRemove = useCallback((trackKey) => {
+    con?.log(`[weather] removing track "${trackKey}"`);
+    setWeatherTrackCache(prev => {
+      const next = { ...prev };
+      delete next[trackKey];
+      return next;
+    });
+  }, [setWeatherTrackCache, con]);
+
+    // ── Weather history handler ───────────────────────────────────────────────
+  // Called when the user submits the History tab in WeatherSearch.
+  // Receives a Wikidata QID + label (resolved from entity search) and a year range.
+  // The full ERA5 extremes display is a future feature — for now it logs the request.
+  const handleWeatherLocationHistory = useCallback((qid, label, startYear, endYear) => {
+    con?.log(`[weather] location history requested: "${label}" (${qid}) ${startYear}–${endYear}`);
+    con?.warn('[weather] Location History display is coming soon — the ERA5 extremes viewer is not yet built. Use the Track tab for isoband contours.');
+  }, [con]);
+
   // ── Return all handlers ───────────────────────────────────────────────────
   return {
     handleToggleVisible,
@@ -1143,9 +1464,15 @@ const handlePinNote = useCallback((noteId, pinId) => {
     handleRemovePolygon,
     handlePhenomenaSearch,
     handlePhenomenaSpread,
+    handleWeatherEvent,
+    handleWeatherTrack,
+    handleWeatherLocation,
     handleArtificialAgentSearch,
     handleArtificialAgentConceptSearch,
     handleArtificialAgentProfile,
     handleArtificialAgentStatements,
+    handleWeatherTrackSetup,
+    handleWeatherTrackRemove,
+    handleWeatherLocationHistory,
   };
 }
