@@ -1,11 +1,15 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { X } from "lucide-react";
-import { floatYearToDateParts, datePartsToFloatYear } from "../../lib/timelineUtils";
+import {
+  floatYearToDateParts,
+  datePartsToFloatYear,
+  snapTimelineValue,
+  minHandleSeparation
+} from "../../lib/timelineUtils";
 
 const CURRENT_YEAR = new Date().getFullYear();
 const ABS_MIN = -13800000000;
-const ABS_MAX = CURRENT_YEAR;
 
 const PERIODS = [
   { start: -13800000000, end: -541000000,  label: "Precambrian" },
@@ -38,7 +42,7 @@ const PERIODS = [
   { start: 1837,         end: 1901,        label: "Victorian Era" },
   { start: 1900,         end: 1945,        label: "World War Era" },
   { start: 1945,         end: 1991,        label: "Cold War",                sub: "Post-WWII" },
-  { start: 1991,         end: ABS_MAX,     label: "Anthropocene",            sub: "Information Age" },
+  { start: 1991,         end: Infinity,     label: "Anthropocene",            sub: "Information Age" },
 ];
 
 function getPeriodForRange(start, end) {
@@ -116,11 +120,16 @@ function YearInput({ value, onChange, label, otherValue, isFrom, span }) {
 
   // ── Commit helpers ────────────────────────────────────────────────────────
   const tryCommit = (floatYear) => {
-    const capped = Math.min(floatYear, ABS_MAX);
-    if (isFrom  && capped >= otherValue) { setErr(`Must be before ${formatYear(otherValue)}`); return; }
-    if (!isFrom && capped <= otherValue) { setErr(`Must be after ${formatYear(otherValue)}`);  return; }
-    setErr(null);
-    onChange(capped);
+    if (isFrom && floatYear >= otherValue) {
+  setErr(`Must be before ${formatYear(otherValue)}`);
+  return;
+}
+if (!isFrom && floatYear <= otherValue) {
+  setErr(`Must be after ${formatYear(otherValue)}`);
+  return;
+}
+setErr(null);
+onChange(floatYear);
   };
 
   // Pass current field values as overrides to dodge React stale-closure issues
@@ -228,7 +237,17 @@ function YearInput({ value, onChange, label, otherValue, isFrom, span }) {
 
 // ── Custom dual-handle drag slider ────────────────────────────────────────────
 // Uses a single container div + pointer events to avoid the stacked-input problem.
-function DualRangeSlider({ min, max, start, end, onChange, pinYear, onPinYearChange, hasPinData }) {
+function DualRangeSlider({
+  min,
+  max,
+  span,
+  start,
+  end,
+  onChange,
+  pinYear,
+  onPinYearChange,
+  hasPinData
+}) {
   const trackRef  = useRef(null);
   const dragging  = useRef(null); // "start" | "end" | null
   const pinRef      = useRef(null);
@@ -241,8 +260,9 @@ function DualRangeSlider({ min, max, start, end, onChange, pinYear, onPinYearCha
   }, [min, max]);
 
   const valueFromPct = useCallback((p) => {
-    return Math.round(min + (p / 100) * (max - min));
-  }, [min, max]);
+    const rawValue = min + (p / 100) * (max - min);
+    return snapTimelineValue(rawValue, span);
+  }, [min, max, span]);
 
   const pctFromEvent = useCallback((e) => {
     const rect = trackRef.current.getBoundingClientRect();
@@ -262,18 +282,37 @@ function DualRangeSlider({ min, max, start, end, onChange, pinYear, onPinYearCha
     e.preventDefault();
   }, [start, end, pctFromEvent, valueFromPct]);
 
-  const onPointerMove = useCallback((e) => {
-    if (!dragging.current) return;
-    const v = valueFromPct(pctFromEvent(e));
-    if (dragging.current === "start") {
-      const newStart = Math.min(v, end - 1);
-      if (newStart !== start) onChange({ start: newStart, end });
-    } else {
-      const newEnd = Math.max(v, start + 1);
-      if (newEnd !== end) onChange({ start, end: newEnd });
+ const onPointerMove = useCallback((e) => {
+  if (!dragging.current) return;
+
+  const v = valueFromPct(pctFromEvent(e));
+  const minGap = minHandleSeparation(span, (min + max) / 2);
+
+  if (dragging.current === "start") {
+    const newStart = Math.min(v, end - minGap);
+
+    if (newStart !== start) {
+      onChange({ start: newStart, end });
     }
-    e.preventDefault();
-  }, [start, end, onChange, pctFromEvent, valueFromPct]);
+  } else {
+    const newEnd = Math.max(v, start + minGap);
+
+    if (newEnd !== end) {
+      onChange({ start, end: newEnd });
+    }
+  }
+
+  e.preventDefault();
+}, [
+  start,
+  end,
+  min,
+  max,
+  span,
+  onChange,
+  pctFromEvent,
+  valueFromPct
+]);
 
   const onPointerUp = useCallback(() => {
     dragging.current = null;
@@ -391,7 +430,7 @@ function DualRangeSlider({ min, max, start, end, onChange, pinYear, onPinYearCha
 export default function TimelineSlider({ timeRange, onTimeRangeChange, eventCount, pinYear, onPinYearChange, hasPinData, zoomToFitTrigger  }) {
   const [dismissedPeriods, setDismissedPeriods] = useState(new Set());
   const [windowMin, setWindowMin] = useState(() => Math.min(timeRange.start, -3000));
-  const [windowMax, setWindowMax] = useState(() => Math.max(timeRange.end, ABS_MAX));
+  const [windowMax, setWindowMax] = useState(() => Math.max(timeRange.end, CURRENT_YEAR));
 
     // Keep window covering externally-driven timeRange changes
   useEffect(() => {
@@ -440,12 +479,11 @@ export default function TimelineSlider({ timeRange, onTimeRangeChange, eventCoun
   };
 
   const updateWindowMax = (v) => {
-    if (v <= windowMin) return;
-    const safe = Math.min(v, ABS_MAX);
-    setWindowMax(safe);
-    const newEnd   = Math.min(safe, timeRange.end);
-    const newStart = Math.min(safe - 1, Math.min(newEnd - 1, timeRange.start));
-    onTimeRangeChange({ start: Math.max(newStart, windowMin), end: newEnd });
+   if (v <= windowMin) return;
+   setWindowMax(v);
+   const newEnd   = Math.min(v, timeRange.end);
+   const newStart = Math.min(v - 1, Math.min(newEnd - 1, timeRange.start));
+   onTimeRangeChange({ start: Math.max(newStart, windowMin), end: newEnd });
   };
 
   return (
@@ -490,6 +528,7 @@ export default function TimelineSlider({ timeRange, onTimeRangeChange, eventCoun
                <DualRangeSlider
           min={windowMin}
           max={windowMax}
+          span={span}
           start={startVal}
           end={endVal}
           onChange={onTimeRangeChange}

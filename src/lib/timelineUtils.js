@@ -75,10 +75,14 @@ export function floatYearToDateParts(floatYear) {
   const fraction = floatYear - year;
   const totalDays = daysInYear(year);
 
-  // How far through the year we are, in fractional days
-  const dayOfYearFloat = fraction * totalDays;
-  const dayOfYear      = Math.floor(dayOfYearFloat);   // 0-indexed (0 = Jan 1)
-  const hour           = Math.floor((dayOfYearFloat - dayOfYear) * 24);
+   // Convert to whole hours, allowing for tiny floating-point errors.
+  // Without the small tolerance, an exact hour can occasionally be
+  // represented just below its intended value (e.g. 13.9999999999).
+  const totalHours = Math.floor(fraction * totalDays * 24 + 1e-7);
+
+  // Split into the day and hour components.
+  const dayOfYear = Math.floor(totalHours / 24);
+  const hour      = totalHours % 24;
 
   // Walk the month lengths to find which month dayOfYear falls in
   const lengths = monthLengths(year);

@@ -82,13 +82,28 @@ export default function ConsolePanel({ runCommand, onClose }) {
   const color  = LEVEL_COLORS_HEX[line.level] || fg;
   const prefix = LEVEL_PREFIX[line.level] || '›';
   const time   = line.ts.toLocaleTimeString();
-  const row    = document.createElement('div');
-  row.innerHTML = `
-    <span style="color:${color};opacity:0.7;user-select:none;flex-shrink:0;">${prefix}</span>
-    <span style="color:${color};white-space:pre-wrap;word-break:break-all;flex:1;">${line.text}</span>
-    <span style="color:#4b5563;font-size:9px;user-select:none;flex-shrink:0;">${time}</span>
-  `;
+
+  const row = document.createElement('div');
   row.style.cssText = 'display:flex;gap:8px;align-items:flex-start;margin-bottom:1px;';
+
+  const prefixSpan = document.createElement('span');
+  prefixSpan.style.cssText = 'opacity:0.7;user-select:none;flex-shrink:0;';
+  prefixSpan.style.color = color;
+  prefixSpan.textContent = prefix;
+
+  const textSpan = document.createElement('span');
+  textSpan.style.cssText = 'white-space:pre-wrap;word-break:break-all;flex:1;';
+  textSpan.style.color = color;
+  textSpan.textContent = String(line.text ?? '');
+
+  const timeSpan = document.createElement('span');
+  timeSpan.style.cssText = 'color:#4b5563;font-size:9px;user-select:none;flex-shrink:0;';
+  timeSpan.textContent = time;
+
+  row.appendChild(prefixSpan);
+  row.appendChild(textSpan);
+  row.appendChild(timeSpan);
+
   outputRef.current.appendChild(row);
 });
 
