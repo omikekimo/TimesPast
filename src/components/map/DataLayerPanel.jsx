@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Eye, EyeOff, Lock, Unlock, Trash2, Layers, Pencil, ChevronDown, ChevronRight, StickyNote, Cloud, Loader2  } from "lucide-react";
 import EditPinModal from "./EditPinModal";
+import { getPinGroupId, resolvePinGroup } from "@/lib/dataModel";
 
 const categoryColors = {
   people:           { bg: '#f59e0b', label: 'People'           },
@@ -116,20 +117,27 @@ export default function DataLayerPanel({
     );
   }
 
-  // Build groups from events
+  // Build groups using canonical Group records.
+  // Legacy Pins are supported through the relationship helper.
   const groupList = [];
-  const groupMap  = {};
+  const groupMap = {};
+
   events.forEach(event => {
-    const key = event.search_group || "__ungrouped__";
+    const groupId = getPinGroupId(event);
+    const key = groupId || "__ungrouped__";
+    const pinGroup = resolvePinGroup(event, groups);
+
     if (!groupMap[key]) {
       groupMap[key] = {
         key,
-        name:   event.search_query || (key === "__ungrouped__" ? "Ungrouped" : key),
-        color:  event.search_color || "#6b7280",
+        name: pinGroup?.name || "Ungrouped",
+        color: pinGroup?.color || "#6b7280",
         events: [],
       };
+
       groupList.push(groupMap[key]);
     }
+
     groupMap[key].events.push(event);
   });
 
@@ -150,6 +158,7 @@ const orphanNotes   = notes.filter(n => !n.parent_pin_id || !eventIds.has(n.pare
   // -- Event row --------------------------------------------------------------
   const EventRow = ({ event }) => {
     const cat      = categoryColors[event.category] || { bg: "#6b7280", label: event.category };
+    const pinGroup = resolvePinGroup(event, groups);
     const isHidden = hiddenEventIds.has(event.id);
     const isLocked = lockedEventIds.has(event.id);
     const childNotes = attachedNotes.filter(n => n.parent_pin_id === event.id);
@@ -166,7 +175,7 @@ const orphanNotes   = notes.filter(n => !n.parent_pin_id || !eventIds.has(n.pare
           title="Click to select on map"
         >
           <div className="w-3 h-3 rounded-full flex-shrink-0"
-            style={{ backgroundColor: event.search_color || cat.bg }} />
+            style={{ backgroundColor: pinGroup?.color || cat.bg }} />
           <div className="flex-1 min-w-0">
             <p className="text-xs font-medium text-gray-900 truncate">{event.title}</p>
             <p className="text-[10px] text-gray-400">

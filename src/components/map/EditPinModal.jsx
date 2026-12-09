@@ -35,7 +35,9 @@ export default function EditPinModal({ event, onSave, onClose, pickingLocation, 
     end:   migrated.date?.end   || null,
   });
   const [showEndDate, setShowEndDate] = useState(!!migrated.date?.end);
-  const [selectedGroupId, setSelectedGroupId] = useState(migrated.search_group ?? "");
+  const [selectedGroupId, setSelectedGroupId] = useState(
+    event.group_id ?? migrated.search_group ?? ""
+  );
   const [links, setLinks]             = useState(getInitialLinks(event));
   const [saving, setSaving]           = useState(false);
 
@@ -74,9 +76,9 @@ export default function EditPinModal({ event, onSave, onClose, pickingLocation, 
       longitude:    parseFloat(form.longitude),
       links:        links.filter(l => l.url.trim()),
       wikipedia_url,
-      search_group: group ? group.id    : null,
-      search_query: group ? group.name  : form.search_query,
-      search_color: group ? group.color : null,
+      group_id: group ? group.id : null,
+      search_group: null,
+      search_color: null,
     });
 
     setSaving(false);

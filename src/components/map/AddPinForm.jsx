@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { MapPin, X, Crosshair } from "lucide-react";
 import DatePartPicker from "@/components/ui/DatePartPicker";
-import { blankDatePart, datePartToYear, PRECISION } from "@/lib/dateUtils";
+import { blankDatePart, datePartToYear } from "@/lib/dateUtils";
 
 const PIN_TYPES = [
   { value: "events",           label: "Events" },
@@ -103,6 +103,17 @@ export default function AddPinForm({ onAdd, onClose, pickingLocation, onStartPic
     if (isNaN(lat) || lat < -90  || lat > 90)         { setError("Invalid latitude");  return; }
     if (isNaN(lon) || lon < -180 || lon > 180)        { setError("Invalid longitude"); return; }
 
+        const rawStartYear = String(date.start?.year ?? "").trim();
+    const numericStartYear = Number(rawStartYear);
+
+    if (
+      !/^\d+$/.test(rawStartYear) ||
+      !Number.isSafeInteger(numericStartYear) ||
+      numericStartYear < 1
+    ) {
+      setError("Please enter a valid start year");
+      return;
+    }
 
     setError(null);
     setSaving(true);
@@ -119,17 +130,23 @@ export default function AddPinForm({ onAdd, onClose, pickingLocation, onStartPic
       end:   showEndDate ? (date.end || null) : null,
     };
 
-    await onAdd({
-      title:        pin.title,
-      year,                     // integer for timeline
-      date:         finalDate,  // full resolution date object
-      latitude:     lat,
-      longitude:    lon,
-      category,
-      significance: pin.significance,
-      description:  pin.description,
-      ...(group ? { search_group: group.id, search_query: group.name, search_color: group.color } : {}),
-    });
+        try {
+      await onAdd({
+        title:        pin.title,
+        year,
+        date:         finalDate,
+        latitude:     lat,
+        longitude:    lon,
+        category,
+        significance: pin.significance,
+        description:  pin.description,
+        ...(group ? { group_id: group.id } : {}),
+      });
+    } catch (err) {
+      setError(err?.message || "Unable to create Pin");
+      setSaving(false);
+      return;
+    }
 
     setSaving(false);
     setPin(emptyPin());

@@ -42,6 +42,7 @@ import { downloadJson, readJsonFile }                              from '@/lib/f
 import { resolveWebsiteDomain, fetchRdapForDomain } from '@/lib/rdapUtils';
 import { fetchGridHourlyWeather } from '@/lib/openMeteoUtils';
 import { fetchLocationBoundary } from '@/lib/nominatimUtils';
+import { createPinRecord, validatePinRecord } from '@/lib/dataModel';
 
 // Checks if a timeline group with this name already exists.
 // If it does, asks the user if they want to reuse it.
@@ -158,11 +159,28 @@ export function useMapHandlers({
 
   // ── Pin adding ────────────────────────────────────────────────────────────
 
-  const handleAddPin = useCallback((pin) => {
-    const newPin = { ...pin, source: 'User', id: `manual_${Date.now()}` };
+   const handleAddPin = useCallback((pin) => {
+    // Construct the record using the canonical data model.
+    const newPin = createPinRecord({
+      ...pin,
+      source: 'User',
+      id: `manual_${Date.now()}`,
+    });
+
+    // Refuse invalid records rather than allowing inconsistent data
+    // into application state.
+    const validationErrors = validatePinRecord(newPin);
+
+    if (validationErrors.length > 0) {
+      const message = validationErrors.join(' ');
+      con?.error(`[map] manual Pin rejected: ${message}`);
+      throw new Error(message);
+    }
+
     setEvents(prev => [...prev, newPin]);
     setPickingLocation({ active: false, lat: null, lng: null });
-    con?.log(`[map] manual pin added: "${pin.title}" (${pin.year})`);
+
+    con?.log(`[map] manual pin added: "${newPin.title}" (${newPin.year})`);
   }, [setEvents, setPickingLocation, con]);
 
   // ── Groups ────────────────────────────────────────────────────────────────
@@ -177,12 +195,14 @@ export function useMapHandlers({
   }, [setGroups, con]);
 
   const handleRenameGroup = useCallback((groupId, newName) => {
-    setGroups(prev => prev.map(g => g.id === groupId ? { ...g, name: newName } : g));
-    setEvents(prev => prev.map(e =>
-      e.search_group === groupId ? { ...e, search_query: newName } : e
+    setGroups(prev => prev.map(g =>
+      g.id === groupId
+        ? { ...g, name: newName }
+        : g
     ));
+
     con?.log(`[map] group ${groupId} renamed to "${newName}"`);
-  }, [setGroups, setEvents, con]);
+  }, [setGroups, con]);
 
   // ── Navigation ────────────────────────────────────────────────────────────
 

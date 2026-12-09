@@ -6,6 +6,7 @@ import { X, ExternalLink, Calendar, MapPin, Plus, Grab, ChevronLeft, ChevronRigh
 import { motion } from "framer-motion";
 import { formatPinDate, migrateLegacyPin } from "@/lib/dateUtils";
 import ImageViewer, { isImageUrl } from "@/components/ui/ImageViewer";
+import { getPinGroupId, resolvePinGroup } from "@/lib/dataModel";
 
 
 
@@ -21,6 +22,7 @@ export default function DataDetails({
   event,
   allEvents = [],
   notes = [],
+  groups = [],
   onClose,
   onAddToComparison,
   onNavigate,
@@ -39,27 +41,52 @@ export default function DataDetails({
   const links    = getLinks(event);
 
   // Group navigation
-  const groupEvents = event.search_group
-    ? allEvents.filter(e => e.search_group === event.search_group).sort((a, b) => a.year - b.year)
+    // Canonical Pin / Group relationship
+  const eventGroupId = getPinGroupId(event);
+  const eventGroup = resolvePinGroup(event, groups);
+
+  const groupEvents = eventGroupId
+    ? allEvents
+        .filter(e => getPinGroupId(e) === eventGroupId)
+        .sort((a, b) => a.year - b.year)
     : [];
-  const groupIdx  = groupEvents.findIndex(e => e.id === event.id);
+
+  const groupIdx = groupEvents.findIndex(e => e.id === event.id);
   const prevEvent = groupIdx > 0 ? groupEvents[groupIdx - 1] : null;
-  const nextEvent = groupIdx < groupEvents.length - 1 ? groupEvents[groupIdx + 1] : null;
+  const nextEvent = groupIdx < groupEvents.length - 1
+    ? groupEvents[groupIdx + 1]
+    : null;
 
-  const allGroups = [...new Set(allEvents.filter(e => e.search_group).map(e => e.search_group))];
+  // Include registered Groups and legacy Group relationships.
+  const allGroups = [...new Set([
+    ...groups.map(g => g.id),
+    ...allEvents.map(getPinGroupId).filter(Boolean),
+  ])];
 
-    const attachedNotes = notes.filter(n => n.parent_pin_id === event.id);
-  const groupNotes    = event.search_group
-    ? notes.filter(n => n.search_group === event.search_group && n.parent_pin_id !== event.id)
+  const attachedNotes = notes.filter(n => n.parent_pin_id === event.id);
+
+  // Notes still use their legacy Group fields; their migration comes later.
+  const groupNotes = eventGroupId
+    ? notes.filter(
+        n => n.search_group === eventGroupId && n.parent_pin_id !== event.id
+      )
     : [];
 
   const handleRemoveFromGroup = () => {
-    onEditEvent(event.id, { search_group: null, search_color: null });
+    onEditEvent(event.id, {
+      group_id: null,
+      search_group: null,
+      search_color: null,
+    });
   };
 
   const handleJoinGroup = (groupId) => {
-    const rep = allEvents.find(e => e.search_group === groupId);
-    onEditEvent(event.id, { search_group: groupId, search_color: rep?.search_color || null });
+    onEditEvent(event.id, {
+      group_id: groupId,
+      search_group: null,
+      search_color: null,
+    });
+
     setShowGroupEditor(false);
   };
 
@@ -177,7 +204,7 @@ export default function DataDetails({
                 <span className="text-xs font-semibold text-gray-500 uppercase tracking-wide">
                   Timeline Group ({groupIdx + 1} / {groupEvents.length})
                 </span>
-                <span className="w-3 h-3 rounded-full" style={{ backgroundColor: event.search_color || "#6b7280" }} />
+                <span className="w-3 h-3 rounded-full" style={{ backgroundColor: eventGroup?.color || "#6b7280" }} />
               </div>
               <div className="flex gap-2">
                 <Button variant="outline" size="sm" className="flex-1 text-xs"
@@ -206,7 +233,7 @@ export default function DataDetails({
             </div>
           )}
 
-          {/* ── Connections editor ── */}
+          {/* ── Connections (group) editor ── */}
           {onEditEvent && (
             <div className="border border-dashed border-gray-200 rounded-lg p-3 space-y-2">
               <div className="flex items-center justify-between">
@@ -218,35 +245,46 @@ export default function DataDetails({
               </div>
               {!showGroupEditor ? (
                 <p className="text-xs text-gray-400">
-                  {event.search_group
+                  {eventGroupId
                     ? `In timeline group · ${groupEvents.length} pin${groupEvents.length !== 1 ? "s" : ""}`
                     : "Not in any timeline group"}
                 </p>
               ) : (
                 <div className="space-y-2">
-                  {event.search_group && (
+                  {eventGroupId && (
                     <button onClick={handleRemoveFromGroup}
                       className="flex items-center gap-1.5 text-xs text-red-500 hover:text-red-700 w-full">
                       <Unlink className="w-3.5 h-3.5" /> Remove from timeline group
                     </button>
                   )}
-                  {allGroups.filter(g => g !== event.search_group).length > 0 && (
+                  {allGroups.filter(g => g !== eventGroupId).length > 0 && (
                     <div>
                       <p className="text-xs text-gray-400 mb-1">Join a timeline group:</p>
                       <div className="space-y-1 max-h-32 overflow-y-auto">
-                        {allGroups.filter(g => g !== event.search_group).map(gid => {
-                          const rep   = allEvents.find(e => e.search_group === gid);
-                          const count = allEvents.filter(e => e.search_group === gid).length;
-                          return (
-                            <button key={gid} onClick={() => handleJoinGroup(gid)}
-                              className="flex items-center gap-2 w-full text-left text-xs px-2 py-1 rounded hover:bg-gray-100">
-                              <span className="w-2.5 h-2.5 rounded-full flex-shrink-0"
-                                style={{ backgroundColor: rep?.search_color || "#6b7280" }} />
-                              <span className="truncate text-gray-700">{rep?.title || gid}</span>
-                              <span className="ml-auto text-gray-400 flex-shrink-0">{count} pins</span>
-                            </button>
-                          );
-                        })}
+
+                        {allGroups.filter(g => g !== eventGroupId).map(gid => {
+                          const representativePin = allEvents.find(
+                          e => getPinGroupId(e) === gid
+                        );
+
+  const group = groups.find(g => g.id === gid)
+    || resolvePinGroup(representativePin, groups);
+
+  const count = allEvents.filter(
+    e => getPinGroupId(e) === gid
+  ).length;
+
+  return (
+    <button key={gid} onClick={() => handleJoinGroup(gid)}
+      className="flex items-center gap-2 w-full text-left text-xs px-2 py-1 rounded hover:bg-gray-100">
+      <span className="w-2.5 h-2.5 rounded-full flex-shrink-0"
+        style={{ backgroundColor: group?.color || "#6b7280" }} />
+      <span className="truncate text-gray-700">{group?.name || gid}</span>
+      <span className="ml-auto text-gray-400 flex-shrink-0">{count} pins</span>
+    </button>
+  );
+})}
+
                       </div>
                     </div>
                   )}

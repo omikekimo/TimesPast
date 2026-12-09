@@ -52,6 +52,7 @@ import { connectCommandSocket } from '@/lib/wsClient';
 
 import AddPinForm from "../components/map/AddPinForm";
 import PinpointerTimePicker from "../components/map/PinpointerTimePicker";
+import { getPinGroupId, resolvePinGroup } from "@/lib/dataModel";
 
 // Fix for default markers in react-leaflet
 fixLeafletIcons();
@@ -706,17 +707,50 @@ function MapPageInner() {
               );
             })}
 
-            {/* Polylines */}
+                        {/* Polylines */}
             {(() => {
-              const visible = filteredEvents.filter(e => !hiddenEventIds.has(e.id) && e.search_group);
+              const visible = filteredEvents.filter(
+                e => !hiddenEventIds.has(e.id) && getPinGroupId(e)
+              );
+
               const grps = {};
-              visible.forEach(e => { if (!grps[e.search_group]) grps[e.search_group] = []; grps[e.search_group].push(e); });
-              return Object.entries(grps).map(([gid, gevents]) => {
-                if (gevents.length < 2) return null;
-                const sorted = [...gevents].sort((a, b) => a.year - b.year);
-                const positions = sorted.map(e => [e.latitude, e.longitude]);
-                const color = sorted[0].search_color || "#6b7280";
-                return <Polyline key={gid} positions={positions} pathOptions={{ color, weight: 2, opacity: 0.7, dashArray: "6 4" }} />;
+
+              visible.forEach(event => {
+                const groupId = getPinGroupId(event);
+
+                if (!grps[groupId]) {
+                  grps[groupId] = [];
+                }
+
+                grps[groupId].push(event);
+              });
+
+              return Object.entries(grps).map(([groupId, groupEvents]) => {
+                if (groupEvents.length < 2) return null;
+
+                const sorted = [...groupEvents].sort(
+                  (a, b) => a.year - b.year
+                );
+
+                const positions = sorted.map(
+                  event => [event.latitude, event.longitude]
+                );
+
+                const color =
+                  resolvePinGroup(sorted[0], groups)?.color || "#6b7280";
+
+                return (
+                  <Polyline
+                    key={groupId}
+                    positions={positions}
+                    pathOptions={{
+                      color,
+                      weight: 2,
+                      opacity: 0.7,
+                      dashArray: "6 4",
+                    }}
+                  />
+                );
               });
             })()}
 
@@ -727,9 +761,15 @@ function MapPageInner() {
               return visibleEvents.map((event) => {
                 const isHovered = hoveredEventId === event.id;
                 const pos = positions[event.id] || { lat: event.latitude, lng: event.longitude };
-                const grp = event.search_group
-                  ? filteredEvents.filter(e => e.search_group === event.search_group).sort((a,b) => a.year - b.year)
+                const eventGroupId = getPinGroupId(event);
+
+                const grp = eventGroupId
+                  ? filteredEvents
+                    .filter(e => getPinGroupId(e) === eventGroupId)
+                    .sort((a, b) => a.year - b.year)
                   : [];
+
+                const groupColor = resolvePinGroup(event, groups)?.color || null;
                 const idx = grp.findIndex(e => e.id === event.id);
                 const prev = idx > 0 ? grp[idx - 1] : null;
                 const next = idx < grp.length - 1 ? grp[idx + 1] : null;
@@ -737,7 +777,7 @@ function MapPageInner() {
                   <Marker
                     key={event.id}
                     position={[pos.lat, pos.lng]}
-                    icon={createCustomIcon(event.category, event.significance, isHovered, event.search_color || null)}
+                    icon={createCustomIcon(event.category, event.significance, isHovered, groupColor)}
                     ref={(ref) => { if (ref) markerRefs.current[event.id] = ref; }}
                     eventHandlers={{ click: () => setSelectedEvent(event) }}
                   >
@@ -745,9 +785,10 @@ function MapPageInner() {
                       <div className="p-2 max-w-xs">
                         <div className="flex items-center gap-2 mb-1">
                           <h3 className="font-bold text-base text-gray-900">{event.title}</h3>
-                          {event.search_color && (
-                            <span className="w-3 h-3 rounded-full flex-shrink-0" style={{ backgroundColor: event.search_color }} />
-                          )}
+                          {groupColor && (
+  <span className="w-3 h-3 rounded-full flex-shrink-0"
+    style={{ backgroundColor: groupColor }} />
+)}
                         </div>
                         <p className="text-xs text-gray-500 mb-1">{formatPinDate(migrateLegacyPin(event).date)}</p>
                                                   {(() => {

@@ -5,8 +5,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import L from 'leaflet';
-//import { useMap, useMapEvents } from 'react-leaflet';
-//import { useEffect } from 'react';
+import { PIN_CATEGORY_COLORS, PIN_CATEGORIES } from './dataModel';
 
 // ── Leaflet default marker fix ───────────────────────────────────────────────
 // Must be called once before any markers are rendered.
@@ -20,44 +19,14 @@ export function fixLeafletIcons() {
   });
 }
 
-// ── Category colour map ───────────────────────────────────────────────────────
-// Single source of truth for pin colours by category.
-export const CATEGORY_COLORS = {
-  people:           '#f59e0b',
-  organisations:    '#f97316',
-  livingEntities:   '#84cc16',
-  artificialAgents: '#0ea5e9',
-  events:           '#3b82f6',
-  phenomena:        '#eab308',
-  conflicts:        '#ef4444',
-  places:           '#22c55e',
-  objects:          '#78716c',
-  technology:       '#6366f1',
-  works:            '#f43f5e',
-  concepts:         '#a855f7',
-  sciences:         '#14b8a6',
-  weather:          '#06b6d4',
-};
+// ── Category compatibility exports ──────────────────────────────────────────
+//
+// These names are retained for existing application code.
+// Their authoritative definitions now live in dataModel.js.
 
-// ── Layer category definitions ────────────────────────────────────────────────
-// Single source of truth for all layer/category IDs and their target layer names.
-// Used by CustomQueryPanel, handleCustomQuery, and future console commands.
-export const CATEGORY_DEFS = [
-  { id: 'people',           targetLayer: 'people'           },
-  { id: 'organisations',    targetLayer: 'organisations'    },
-  { id: 'livingEntities',   targetLayer: 'livingEntities'   },
-  { id: 'artificialAgents', targetLayer: 'artificialAgents' },
-  { id: 'events',           targetLayer: 'events'           },
-  { id: 'phenomena',        targetLayer: 'phenomena'        },
-  { id: 'conflicts',        targetLayer: 'conflicts'        },
-  { id: 'places',           targetLayer: 'places'           },
-  { id: 'objects',          targetLayer: 'objects'          },
-  { id: 'technology',       targetLayer: 'technology'       },
-  { id: 'works',            targetLayer: 'works'            },
-  { id: 'concepts',         targetLayer: 'concepts'         },
-  { id: 'sciences',         targetLayer: 'sciences'         },
-  { id: 'weather',          targetLayer: 'weather'          },
-];
+export const CATEGORY_COLORS = PIN_CATEGORY_COLORS;
+export const CATEGORY_DEFS = PIN_CATEGORIES;
+
 
 /**
  * Filters an array of event pins by active layers, time range, and search query.
