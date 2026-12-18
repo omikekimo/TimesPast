@@ -16,6 +16,7 @@ export default function DataTimelineControls({
   onTimeRangeChange,
   eventCount,
   events = [],
+  allPins,
   hiddenEventIds,
   lockedEventIds,
   onToggleVisible,
@@ -37,6 +38,7 @@ export default function DataTimelineControls({
   className,
   onRenameGroup,
   notes = [],
+  allNotes,
   onSelectNote,
   onImportNotes,
   polygons = [],
@@ -230,12 +232,15 @@ export default function DataTimelineControls({
 
             {rightTab === "spreadsheet" && (
               <DataSpreadsheetPanel
-                events={events}
-                onImportEvents={onImportEvents}
-                onEditEvent={onEditEvent}
-                notes={notes}
-                onImportNotes={onImportNotes}
-              />
+  pins={events}
+  allPins={allPins ?? events}
+  notes={notes}
+  allNotes={allNotes ?? notes}
+  groups={groups}
+  onImportEvents={onImportEvents}
+  onEditEvent={onEditEvent}
+  onImportNotes={onImportNotes}
+/>
             )}
           </div>
         </CardContent>

@@ -15,6 +15,26 @@
 const WIKIDATA_API      = 'https://www.wikidata.org/w/api.php';
 const WIKIDATA_SPARQL   = 'https://query.wikidata.org/sparql';
 
+// ── Entity display-name resolution ──────────────────────────────────────────
+//
+// A Wikidata identifier is not a human-readable name.
+// Never allow a bare QID to become a display name when a better
+// alternative is available.
+
+function isWikidataQid(value) {
+  return typeof value === 'string' && /^Q\d+$/i.test(value.trim());
+}
+
+function resolveDisplayName(...candidates) {
+  return candidates.find(value =>
+    typeof value === 'string' &&
+    value.trim() &&
+    !isWikidataQid(value)
+  )?.trim() || candidates.find(value =>
+    typeof value === 'string' && value.trim()
+  )?.trim() || null;
+}
+
 // ── 1. Text → candidate entities (disambiguation list) ───────────────────────
 // Returns up to `limit` candidates so the user can pick the right one.
 // Each candidate: { qid, label, description, url }
@@ -28,7 +48,7 @@ export async function resolveTextToEntities(text, { limit = 30, con } = {}) {
     const data = await res.json();
     const candidates = (data.search || []).map(e => ({
       qid:         e.id,
-      label:       e.label       || e.id,
+      label: resolveDisplayName(e.label, text) || e.id,
       description: e.description || '',
       url:         `https://www.wikidata.org/wiki/${e.id}`,
     }));
@@ -564,77 +584,143 @@ export async function fetchEventData(qid, { con } = {}) {
  */
 export async function buildPeopleSearchPins(qid, searchTerm, { con } = {}) {
   const propDefs = [
-    { id: 'P569', label: 'Birth', sparqlVar: 'birthDate', placeId: 'P19', placeVar: 'birthPlace' },
-    { id: 'P570', label: 'Death', sparqlVar: 'deathDate', placeId: 'P20', placeVar: 'deathPlace' },
+    {
+      label: 'Birth',
+      dateVar: 'birthDate',
+      placeLabelVar: 'birthPlaceLabel',
+      coordsVar: 'birthPlaceCoords',
+    },
+    {
+      label: 'Death',
+      dateVar: 'deathDate',
+      placeLabelVar: 'deathPlaceLabel',
+      coordsVar: 'deathPlaceCoords',
+    },
   ];
 
-  let selectClause = 'SELECT ?itemLabel ?wikipediaUrl';
-  let whereClause  = `
-    OPTIONAL {
-      ?article schema:about wd:${qid};
-               schema:isPartOf <https://en.wikipedia.org/>;
-               schema:name ?wikipediaTitle.
-      BIND(IRI(CONCAT("https://en.wikipedia.org/wiki/", ENCODE_FOR_URI(?wikipediaTitle))) AS ?wikipediaUrl)
-    }`;
+  const sparql = `
+    SELECT
+      ?itemLabel ?wikipediaUrl
+      ?birthDate ?birthPlaceLabel ?birthPlaceCoords
+      ?deathDate ?deathPlaceLabel ?deathPlaceCoords
+    WHERE {
+      BIND(wd:${qid} AS ?item)
 
-  propDefs.forEach(prop => {
-    selectClause += ` ?${prop.sparqlVar}`;
-    if (prop.placeVar) selectClause += ` ?${prop.placeVar}Label ?${prop.placeVar}Coords`;
-    whereClause += `
       OPTIONAL {
-        wd:${qid} wdt:${prop.id} ?${prop.sparqlVar}.
-        ${prop.placeVar ? `OPTIONAL {
-          wd:${qid} wdt:${prop.placeId} ?${prop.placeVar}.
-          ?${prop.placeVar} wdt:P625 ?${prop.placeVar}Coords.
-        }` : ''}
-      }`;
-  });
-
-  const sparqlQuery = `${selectClause} WHERE { ${whereClause} SERVICE wikibase:label { bd:serviceParam wikibase:language "[AUTO_LANGUAGE],en". } } LIMIT 1`;
-  const endpointUrl = `https://query.wikidata.org/sparql?query=${encodeURIComponent(sparqlQuery)}&format=json`;
-  const queryResponse = await fetch(endpointUrl, { headers: { Accept: 'application/sparql-results+json' } });
-  if (!queryResponse.ok) throw new Error(`SPARQL error: ${queryResponse.statusText}`);
-  const queryData = await queryResponse.json();
-  const results   = queryData.results.bindings;
-  if (!results.length) return { pins: [], personName: searchTerm, wikipediaUrl: null };
-
-  const row          = results[0];
-  const personName   = row.itemLabel?.value || searchTerm;
-  const wikipediaUrl = row.wikipediaUrl?.value || `https://en.wikipedia.org/wiki/${encodeURIComponent(personName)}`;
-  const pins         = [];
-
-  propDefs.forEach(prop => {
-    if (!row[prop.sparqlVar]) return;
-    const datePart = parseSparqlDate(row[prop.sparqlVar].value);
-    const year     = datePartToYear(datePart);
-    if (!year) return;
-
-    let latitude = 0, longitude = 0, locationDescription = 'an unknown location';
-    if (prop.placeVar) {
-      const coordsBinding = row[`${prop.placeVar}Coords`];
-      if (coordsBinding?.value) {
-        const parts = coordsBinding.value.replace('Point(', '').replace(')', '').split(' ');
-        longitude = parseFloat(parts[0]);
-        latitude  = parseFloat(parts[1]);
+        ?article schema:about wd:${qid};
+                 schema:isPartOf <https://en.wikipedia.org/>;
+                 schema:name ?wikipediaTitle.
+        BIND(
+          IRI(CONCAT(
+            "https://en.wikipedia.org/wiki/",
+            ENCODE_FOR_URI(?wikipediaTitle)
+          )) AS ?wikipediaUrl
+        )
       }
-      const labelBinding = row[`${prop.placeVar}Label`];
-      if (labelBinding?.value) locationDescription = labelBinding.value;
+
+      OPTIONAL {
+        wd:${qid} wdt:P569 ?birthDate.
+      }
+
+      OPTIONAL {
+        wd:${qid} wdt:P19 ?birthPlace.
+        OPTIONAL {
+          ?birthPlace wdt:P625 ?birthPlaceCoords.
+        }
+      }
+
+      OPTIONAL {
+        wd:${qid} wdt:P570 ?deathDate.
+      }
+
+      OPTIONAL {
+        wd:${qid} wdt:P20 ?deathPlace.
+        OPTIONAL {
+          ?deathPlace wdt:P625 ?deathPlaceCoords.
+        }
+      }
+
+      SERVICE wikibase:label {
+        bd:serviceParam wikibase:language "[AUTO_LANGUAGE],en".
+      }
     }
+    LIMIT 1
+  `;
+
+  const rows = await runSparql(sparql, { con });
+
+  if (!rows.length) {
+    return {
+      pins: [],
+      personName: searchTerm,
+      wikipediaUrl: null,
+      birthYear: null,
+    };
+  }
+
+  const row = rows[0];
+
+  const personName = resolveDisplayName(
+  row.itemLabel?.value,
+  searchTerm
+) || qid;
+  const wikipediaUrl = row.wikipediaUrl?.value || null;
+
+  const pins = [];
+
+  for (const prop of propDefs) {
+    const rawDate = row[prop.dateVar]?.value;
+    if (!rawDate) continue;
+
+    const datePart = parseSparqlDate(rawDate);
+    const year = datePartToYear(datePart);
+
+    if (!Number.isInteger(year)) continue;
+
+    const coordinates = parseCoordinate(
+      row[prop.coordsVar]?.value
+    );
+
+    const locationDescription =
+      row[prop.placeLabelVar]?.value || 'an unknown location';
 
     pins.push({
-      title:        `${personName} — ${prop.label}`,
-      description:  `${prop.label} of ${personName}${prop.placeVar ? ` in ${locationDescription}` : ''}.`,
-      year,
-      date:         { start: datePart, end: null },
-      latitude,     longitude,
-      category:     'people',
-      significance: 'global',
-      source:       'Wikidata SPARQL',
-      wikipedia_url: wikipediaUrl,
-    });
-  });
+      title: `${personName} — ${prop.label}`,
 
-  return { pins, personName, wikipediaUrl };
+      description:
+        `${prop.label} of ${personName} in ${locationDescription}.`,
+
+      year,
+      date: {
+        start: datePart,
+        end: null,
+      },
+
+      latitude: coordinates?.lat ?? null,
+      longitude: coordinates?.lng ?? null,
+
+      location_status: coordinates ? 'source' : 'unknown',
+
+      category: 'people',
+      significance: 'global',
+      source: 'Wikidata SPARQL',
+
+      links: wikipediaUrl
+        ? [{ label: 'Wikipedia', url: wikipediaUrl }]
+        : [],
+    });
+  }
+
+  const birthDate = row.birthDate?.value
+    ? parseSparqlDate(row.birthDate.value)
+    : null;
+
+  return {
+    pins,
+    personName,
+    wikipediaUrl,
+    birthYear: birthDate ? datePartToYear(birthDate) : null,
+  };
 }
 
 // ── People life-event pin enricher ───────────────────────────────────────────
@@ -643,143 +729,311 @@ export async function buildPeopleSearchPins(qid, searchTerm, { con } = {}) {
  * for a person with qualifier start/end dates where Wikidata has them.
  * Returns raw pins in the same shape as buildPeopleSearchPins — no id/group fields.
  */
-export async function fetchPersonEventPins(qid, personName, birthYear, wikipediaUrl, { con } = {}) {
+export async function fetchPersonEventPins(
+  qid,
+  personName,
+  birthYear,
+  wikipediaUrl,
+  { con } = {}
+) {
   con?.log(`[wikidata] fetching life-event pins for ${qid} (${personName})…`);
 
-  const sparql = `SELECT ?propLabel ?entity ?entityLabel ?coords ?startDate ?endDate WHERE {`
-    + ` { wd:${qid} p:P39  ?stmt . ?stmt ps:P39  ?entity . ?entity wdt:P625 ?coords .`
-    + `   OPTIONAL { ?stmt pq:P580 ?startDate } OPTIONAL { ?stmt pq:P582 ?endDate }`
-    + `   BIND("position held" AS ?propLabel) }`
-    + ` UNION { wd:${qid} p:P108 ?stmt . ?stmt ps:P108 ?entity . ?entity wdt:P625 ?coords .`
-    + `   OPTIONAL { ?stmt pq:P580 ?startDate } OPTIONAL { ?stmt pq:P582 ?endDate }`
-    + `   BIND("employer" AS ?propLabel) }`
-    + ` UNION { wd:${qid} p:P69  ?stmt . ?stmt ps:P69  ?entity . ?entity wdt:P625 ?coords .`
-    + `   OPTIONAL { ?stmt pq:P580 ?startDate } OPTIONAL { ?stmt pq:P582 ?endDate }`
-    + `   BIND("educated at" AS ?propLabel) }`
-    + ` UNION { wd:${qid} p:P551 ?stmt . ?stmt ps:P551 ?entity . ?entity wdt:P625 ?coords .`
-    + `   OPTIONAL { ?stmt pq:P580 ?startDate } OPTIONAL { ?stmt pq:P582 ?endDate }`
-    + `   BIND("residence" AS ?propLabel) }`
-    + ` UNION { wd:${qid} p:P937 ?stmt . ?stmt ps:P937 ?entity . ?entity wdt:P625 ?coords .`
-    + `   OPTIONAL { ?stmt pq:P580 ?startDate } OPTIONAL { ?stmt pq:P582 ?endDate }`
-    + `   BIND("work location" AS ?propLabel) }`
-    + ` SERVICE wikibase:label { bd:serviceParam wikibase:language "[AUTO_LANGUAGE],en" }`
-    + ` } LIMIT 30`;
+  const properties = [
+    { id: 'P39', label: 'position held' },
+    { id: 'P108', label: 'employer' },
+    { id: 'P69', label: 'educated at' },
+    { id: 'P551', label: 'residence' },
+    { id: 'P937', label: 'work location' },
+  ];
 
-  const parseYear = (isoString) => {
-    if (!isoString) return null;
-    const match = isoString.match(/^(-?\d+)/);
-    return match ? parseInt(match[1], 10) : null;
-  };
+  const union = properties.map(({ id, label }) => `
+    {
+      wd:${qid} p:${id} ?stmt.
+      ?stmt ps:${id} ?entity.
+
+      OPTIONAL {
+        ?entity wdt:P625 ?coords.
+      }
+
+      OPTIONAL {
+        ?stmt pq:P580 ?startDate.
+      }
+
+      OPTIONAL {
+        ?stmt pq:P582 ?endDate.
+      }
+
+      BIND("${label}" AS ?propLabel)
+    }
+  `).join(' UNION ');
+
+  const sparql = `
+    SELECT DISTINCT
+      ?propLabel ?entity ?entityLabel
+      ?coords ?startDate ?endDate
+    WHERE {
+      ${union}
+
+      SERVICE wikibase:label {
+        bd:serviceParam wikibase:language "[AUTO_LANGUAGE],en".
+      }
+    }
+    LIMIT 30
+  `;
 
   try {
-    const endpointUrl = `https://query.wikidata.org/sparql?query=${encodeURIComponent(sparql)}&format=json`;
-    con?.log(`[wikidata] fetchPersonEventPins URL length: ${endpointUrl.length}`);
-    const response = await fetch(endpointUrl, { headers: { Accept: 'application/sparql-results+json' } });
-    if (!response.ok) throw new Error(`SPARQL ${response.status}: ${response.statusText}`);
-    const data = await response.json();
-    const rows = data.results?.bindings || [];
-    con?.log(`[wikidata] fetchPersonEventPins: ${rows.length} row(s) for ${personName}`);
+    const rows = await runSparql(sparql, { con });
+
+    con?.log(
+      `[wikidata] fetchPersonEventPins: ${rows.length} statement(s) for ${personName}`
+    );
 
     const pins = [];
+
     for (const row of rows) {
-      const propLabel   = row.propLabel?.value   || '';
-      const entityLabel = row.entityLabel?.value || row.entity?.value || '';
-      const rawCoords   = row.coords?.value      || '';
-      if (!rawCoords) continue;
+      const propLabel = row.propLabel?.value || '';
+      const entityLabel = row.entityLabel?.value || '';
 
-      const coordParts = rawCoords.replace('Point(', '').replace(')', '').split(' ');
-      const longitude  = parseFloat(coordParts[0]);
-      const latitude   = parseFloat(coordParts[1]);
-      if (isNaN(latitude) || isNaN(longitude)) continue;
+      const rawStart = row.startDate?.value || null;
+      const rawEnd = row.endDate?.value || null;
 
-      const rawStart  = row.startDate?.value || null;
-      const rawEnd    = row.endDate?.value   || null;
-      const startYear = parseYear(rawStart);
-      const endYear   = parseYear(rawEnd);
-      const year      = startYear || endYear || birthYear;
-      if (!year) continue;
+      const startDate = rawStart
+        ? parseSparqlDate(rawStart)
+        : null;
 
-      const dateRange = startYear && endYear ? ` (${startYear}–${endYear})`
-                      : startYear            ? ` (from ${startYear})`
-                      : endYear              ? ` (until ${endYear})`
-                      : '';
+      const endDate = rawEnd
+        ? parseSparqlDate(rawEnd)
+        : null;
+
+      const startYear = startDate
+        ? datePartToYear(startDate)
+        : null;
+
+      const endYear = endDate
+        ? datePartToYear(endDate)
+        : null;
+
+      // Preserve the existing birth-year fallback for statements
+      // that don't have their own temporal qualifiers.
+      const year = startYear ?? endYear ?? birthYear;
+
+      if (year == null || !Number.isInteger(year)) continue;
+
+      const dateRange =
+        startYear != null && endYear != null
+          ? ` (${startYear}–${endYear})`
+          : startYear != null
+            ? ` (from ${startYear})`
+            : endYear != null
+              ? ` (until ${endYear})`
+              : '';
+
+      const coordinates = parseCoordinate(row.coords?.value);
 
       pins.push({
-        title:        `${personName} — ${propLabel}${dateRange}: ${entityLabel}`,
-        description:  `${propLabel}${dateRange}: ${entityLabel}.`,
+        title: `${personName} — ${propLabel}${dateRange}: ${entityLabel}`,
+
+        description: `${propLabel}${dateRange}: ${entityLabel}.`,
+
         year,
-        date:         { start: rawStart, end: rawEnd },
-        latitude,
-        longitude,
-        category:     'people',
+
+        date: rawStart || rawEnd
+          ? { start: startDate, end: endDate }
+          : null,
+
+        latitude: coordinates?.lat ?? null,
+        longitude: coordinates?.lng ?? null,
+
+        location_status: coordinates ? 'source' : 'unknown',
+
+        category: 'people',
         significance: 'national',
-        source:       'Wikidata SPARQL',
-        wikipedia_url: wikipediaUrl || null,
+        source: 'Wikidata SPARQL',
+
+        links: wikipediaUrl
+          ? [{ label: 'Wikipedia', url: wikipediaUrl }]
+          : [],
       });
     }
-    con?.log(`[wikidata] fetchPersonEventPins: ${pins.length} mappable pin(s) for ${personName}`);
+
+    con?.log(
+      `[wikidata] fetchPersonEventPins: produced ${pins.length} life-event Pin draft(s)`
+    );
+
     return pins;
+
   } catch (err) {
-    con?.warn(`[wikidata] fetchPersonEventPins failed for ${qid}: ${err.message}`);
+    con?.warn(
+      `[wikidata] fetchPersonEventPins failed for ${qid}: ${err.message}`
+    );
+
     return [];
   }
 }
 
-// ── Event pin builder ─────────────────────────────────────────────────────
+// ── Complete People timeline search ─────────────────────────────────────────
+//
+// Combines the birth/death search with the additional life-event search.
+//
+// Keeping this workflow here means callers don't need to know which
+// individual Wikidata queries are required to construct a person's timeline.
+//
+// Returns:
+// {
+//   qid,
+//   searchTerm,
+//   personName,
+//   wikipediaUrl,
+//   pins,
+//   birthDeathCount,
+//   lifeEventCount
+// }
+
+export async function buildPeopleTimelinePins(
+  qid,
+  entityLabel,
+  { searchTerm = entityLabel, con } = {}
+) {
+  if (!qid) {
+    throw new Error('People timeline search requires a Wikidata QID.');
+  }
+
+  const fallbackName = resolveDisplayName(
+  entityLabel,
+  searchTerm
+) || qid;
+
+  con?.log(`[wikidata] building complete timeline for ${fallbackName} (${qid})`);
+
+  // Retrieve the person's birth and death information.
+  // Failure here should not prevent us attempting the life-event search.
+  let basicResult = {
+  pins: [],
+  personName: fallbackName,
+  wikipediaUrl: null,
+  birthYear: null,
+};
+
+  try {
+    basicResult = await buildPeopleSearchPins(qid, fallbackName, { con });
+  } catch (err) {
+    con?.warn(`[wikidata] birth/death search failed: ${err.message}`);
+  }
+
+  const personName = basicResult.personName || fallbackName;
+
+  const wikipediaUrl =
+    basicResult.wikipediaUrl ||
+    await resolveWikipediaUrl(qid, { con });
+
+  // Use the birth year as context for life events without their own dates.
+  const birthYear = basicResult.birthYear ?? null;
+
+  // Retrieve career, education, residence and other life events.
+  // This runs even when no birth/death Pins were found.
+  const lifeEventPins = await fetchPersonEventPins(
+    qid,
+    personName,
+    birthYear,
+    wikipediaUrl,
+    { con }
+  );
+
+  const pins = [
+    ...basicResult.pins,
+    ...lifeEventPins,
+  ];
+
+  con?.log(
+    `[wikidata] complete People timeline: ${basicResult.pins.length} birth/death ` +
+    `and ${lifeEventPins.length} additional life-event Pin(s)`
+  );
+
+  return {
+    qid,
+    searchTerm,
+    personName,
+    wikipediaUrl,
+    pins,
+    birthDeathCount: basicResult.pins.length,
+    lifeEventCount: lifeEventPins.length,
+  };
+}
+
+// ── Event Pin-draft builder ──────────────────────────────────────────────────
 
 /**
- * Converts already-fetched eventData into an array of pin objects.
- * groupId, groupColor, and wikipediaUrl must be resolved by the caller first.
+ * Converts retrieved event data into Pin drafts.
+ *
+ * This function does not:
+ * - generate Pin IDs;
+ * - assign Groups;
+ * - assign search provenance;
+ * - invent missing coordinates.
+ *
+ * Those responsibilities belong to pinUtils.js and the application layer.
  */
-export function buildEventPins(eventData, label, groupId, groupColor, wikipediaUrl, category = 'events') {
-  const { lat, lng, locationLabel, startDate, endDate, pointInTime } = eventData;
+export function buildEventPinDrafts(
+  eventData,
+  label,
+  wikipediaUrl,
+  category = 'events'
+) {
+  const {
+    lat,
+    lng,
+    locationLabel,
+    startDate,
+    endDate,
+    pointInTime,
+  } = eventData;
 
-  const basePin = {
-    latitude:      lat  ?? 0,
-    longitude:     lng  ?? 0,
+  const baseDraft = {
+    latitude: lat ?? null,
+    longitude: lng ?? null,
     category,
-    significance:  'global',
-    source:        'Wikidata Events',
-    search_group:  groupId,
-    search_color:  groupColor,
-    search_query:  label,
-    wikipedia_url: wikipediaUrl || '',
-    links:         wikipediaUrl ? [{ label: 'Wikipedia', url: wikipediaUrl }] : [],
+    significance: 'global',
+    source: 'Wikidata Events',
+    links: wikipediaUrl
+      ? [{ label: 'Wikipedia', url: wikipediaUrl }]
+      : [],
   };
 
-  const pins = [];
+  const drafts = [];
 
   if (pointInTime && !startDate && !endDate) {
     const datePart = parseSparqlDate(pointInTime);
-    const year     = datePartToYear(datePart);
-    pins.push({
-      ...basePin,
-      id:          `event_${groupId}_0`,
-      title:       label,
+    const year = datePartToYear(datePart);
+
+    drafts.push({
+      ...baseDraft,
+      title: label,
       description: `${label}${locationLabel ? ` at ${locationLabel}` : ''}.`,
       year,
       date: { start: datePart, end: null },
     });
+
   } else {
     if (startDate) {
       const datePart = parseSparqlDate(startDate);
-      const year     = datePartToYear(datePart);
-      pins.push({
-        ...basePin,
-        id:          `event_${groupId}_start`,
-        title:       `${label} — Start`,
+      const year = datePartToYear(datePart);
+
+      drafts.push({
+        ...baseDraft,
+        title: `${label} — Start`,
         description: `Start of ${label}${locationLabel ? ` at ${locationLabel}` : ''}.`,
         year,
         date: { start: datePart, end: null },
       });
     }
+
     if (endDate) {
       const datePart = parseSparqlDate(endDate);
-      const year     = datePartToYear(datePart);
-      pins.push({
-        ...basePin,
-        id:          `event_${groupId}_end`,
-        title:       `${label} — End`,
+      const year = datePartToYear(datePart);
+
+      drafts.push({
+        ...baseDraft,
+        title: `${label} — End`,
         description: `End of ${label}${locationLabel ? ` at ${locationLabel}` : ''}.`,
         year,
         date: { start: datePart, end: null },
@@ -787,8 +1041,10 @@ export function buildEventPins(eventData, label, groupId, groupColor, wikipediaU
     }
   }
 
-  return pins;
+  return drafts;
 }
+
+
 // ── Organisation search ───────────────────────────────────────────────────────
 
 /**
@@ -1011,6 +1267,34 @@ export async function fetchEntityProfile(qid, propDefs, { con } = {}) {
 
   return { properties };
 }
+
+// ── Complete People profile retrieval ───────────────────────────────────────
+//
+// Combines generic property retrieval with the Wikipedia reference.
+//
+// Returns a complete profile object ready for ProfileViewer.
+
+export async function fetchPeopleProfile(qid, label, { con } = {}) {
+  if (!qid) {
+    throw new Error('People profile requires a Wikidata QID.');
+  }
+
+  con?.log(`[wikidata] building People profile for ${label} (${qid})`);
+
+  const [profileResult, wikipediaUrl] = await Promise.all([
+    fetchEntityProfile(qid, PERSON_PROFILE_PROPS, { con }),
+    resolveWikipediaUrl(qid, { con }),
+  ]);
+
+  return {
+    qid,
+    label,
+    entityType: 'person',
+    properties: profileResult.properties,
+    wikipediaUrl,
+  };
+}
+
 // ── Living entity profile properties ─────────────────────────────────────────
 export const LIVING_ENTITY_PROFILE_PROPS = [
   { id: 'P18',   label: 'Image',               type: 'image'  },

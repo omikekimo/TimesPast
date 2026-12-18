@@ -1,5 +1,5 @@
 import { downloadJson }                    from '@/lib/fileUtils';
-import { eventsToCSV, notesToCSVBlocks }   from '@/lib/csvExport';
+import { buildFullCSV } from '@/lib/csvUtils';
 
 const today = () => new Date().toISOString().split('T')[0];
 
@@ -42,25 +42,44 @@ export default {
         break;
       }
 
-      case '-csv': {
-        const { events, notes } = appState;
-        const defaultName = `timespast-events-${today()}`;
-        const rawName     = await promptFilename(ask, defaultName);
-        if (!rawName?.trim()) { con.warn('Export cancelled.'); return; }
+            case '-csv': {
+        const { events: pins, notes, groups } = appState;
+
+        const defaultName = `timespast-pins-${today()}`;
+        const rawName = await promptFilename(ask, defaultName);
+
+        if (!rawName?.trim()) {
+          con.warn('Export cancelled.');
+          return;
+        }
+
         const filename = rawName.trim();
 
-        const eventCSV   = eventsToCSV(events);
-        const noteBlocks = notesToCSVBlocks(notes);
-        const full       = noteBlocks ? `${eventCSV}\n${noteBlocks}` : eventCSV;
+        const full = buildFullCSV(
+          pins ?? [],
+          notes ?? [],
+          groups ?? []
+        );
 
-        const blob = new Blob([full], { type: 'text/csv;charset=utf-8;' });
-        const url  = URL.createObjectURL(blob);
-        const a    = document.createElement('a');
-        a.href     = url;
-        a.download = `${filename}.csv`;
-        a.click();
+        const blob = new Blob(
+          [full],
+          { type: 'text/csv;charset=utf-8;' }
+        );
+
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+
+        anchor.href = url;
+        anchor.download = `${filename}.csv`;
+        anchor.click();
+
         URL.revokeObjectURL(url);
-        con.success(`CSV exported as ${filename}.csv  (${events.length} rows, ${notes.length} notes)`);
+
+        con.success(
+          `CSV exported as ${filename}.csv ` +
+          `(${pins?.length ?? 0} Pins, ${groups?.length ?? 0} Groups, ${notes?.length ?? 0} Notes)`
+        );
+
         break;
       }
 

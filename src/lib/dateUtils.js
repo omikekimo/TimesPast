@@ -105,7 +105,7 @@ export function formatPinDate(date) {
 export function parseSparqlDate(isoString) {
   if (!isoString) return blankDatePart();
   // e.g. "1066-10-14T00:00:00Z" or "-0043-03-15T00:00:00Z"
-  const match = isoString.match(/^(-?)(\d{1,4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?/);
+  const match = isoString.match(/^([+-]?)(\d{1,4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?/);
   if (!match) return yearToDatePart(parseInt(isoString, 10));
   const [, neg, yr, mo, dy, hr, mn] = match;
   const bce  = neg === "-";

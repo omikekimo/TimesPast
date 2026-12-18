@@ -1,0 +1,1850 @@
+# TimesPast
+## Canonical Data Model and Application Architecture Specification
+
+**Specification:** 1.0
+**Date:** 6 December 2026
+**Baseline source:** TimesPast 0.0.13
+**Status:** Agreed architectural intent and implementation target
+
+---
+
+# Part I — Purpose and guiding principles
+
+## 1. Purpose
+
+TimesPast is intended to be an extensible geographical and temporal information system.
+
+Its purpose is to allow information about the world, its inhabitants, events, places, developments and phenomena to be discovered, organised, examined and understood in geographical and temporal context.
+
+The application currently provides a graphical interface, but its architecture is also intended to support a capable command interface.
+
+The underlying data operations should be independent of the interface used to invoke them.
+
+This specification establishes:
+
+- The fundamental data entities and their relationships.
+- The distinction between authoritative and derived information.
+- The geographical and temporal principles governing the data.
+- The structure of groups and notes.
+- The treatment of polygons and weather tracks.
+- The persistence of sessions.
+- JSON and CSV import/export requirements.
+- The architecture for search cards and reusable search functionality.
+- The intended relationship between the graphical application and the console.
+- The requirements for future extensibility.
+- A migration path from the existing data model.
+
+The objective is to establish a dependable foundation that can support future development without repeatedly revisiting fundamental architectural decisions.
+
+## 2. Fundamental architectural principles
+
+The following principles govern the design.
+
+### 2.1 Pins are the fundamental geographical records
+
+A Pin represents an identifiable subject of interest at a geographical location and within a temporal context.
+
+The subject may be an event, person, organisation, place, object, living entity, technological development, scientific subject or other category.
+
+Pins are the principal records displayed and explored on the map and timeline.
+
+The existing `events` collection is therefore to be replaced conceptually and eventually in code by a canonical `pins` collection.
+
+An Event is a category of Pin, not a separate fundamental entity type.
+
+### 2.2 Data models must represent meaning, not interface history
+
+Data structures should reflect what information actually represents.
+
+A search card, console command, map panel or timeline control must not dictate the fundamental shape of the data.
+
+The same underlying record should be usable by the graphical interface, console, import/export functions and future interfaces.
+
+### 2.3 Shared functionality must have one implementation
+
+Substantive operations belong in reusable modules, principally under `/src/lib`.
+
+An interface may collect input and present results, but it should not independently implement domain algorithms that another interface will also need.
+
+### 2.4 The data model must remain extensible
+
+Pins and Polygons are important current entities, but they are not an exhaustive list of everything TimesPast may eventually need to represent.
+
+Future development must be able to introduce new first-class data types where they are justified.
+
+New information should not be forced into a Pin or Polygon simply because those are the most familiar existing structures.
+
+### 2.5 Preserve useful information
+
+Migration must preserve existing information wherever it can be interpreted reliably.
+
+Legacy field names and structures may be retired, but their information must not be discarded without a deliberate decision.
+
+---
+
+# Part II — Canonical data model
+
+## 3. Principal entities
+
+The current canonical model recognises the following principal entities:
+
+| Entity | Purpose |
+|---|---|
+| Pin | A geographical and temporal record |
+| Note | An independent record of additional information |
+| Group | A named, coloured collection of related records |
+| Polygon | An independent geographical area or overlay |
+| Weather Track Definition | A saved request describing a geographical and temporal weather investigation |
+
+Categories classify Pins.
+
+Weather observations and weather contours are supporting and derived data associated with Weather Track Definitions.
+
+This is the current model, not a restriction on future entity types.
+
+## 4. Pins
+
+### 4.1 Definition
+
+A Pin represents a subject of interest associated with a geographical location and a temporal context.
+
+Examples include:
+
+- An historical event.
+- A person's life.
+- An organisation's existence.
+- The establishment of a place.
+- A technological development.
+- A scientific discovery.
+- A work or publication.
+- A conflict.
+- A living species.
+- A geographical phenomenon.
+- A weather event.
+
+These are different subjects, but they share the fundamental characteristics required by the Pin model.
+
+### 4.2 Canonical structure
+
+The following is the proposed canonical record. Optional information may be absent when it is not applicable.
+
+```js
+{
+  id: "pin_123456",
+
+  title: "Example historical event",
+
+  category: "events",
+
+  significance: "regional",
+
+  description: "Description of the event.",
+
+  latitude: 51.5072,
+  longitude: -0.1276,
+
+  date: {
+    start: {
+      year: 1666,
+      month: 9,
+      day: 2,
+      hour: null,
+      minute: null,
+      second: null,
+      precision: "day"
+    },
+
+    end: null
+  },
+
+  group_id: "group_123456",
+
+  source: "Wikidata",
+
+  source_query: "Great Fire of London",
+
+  links: [],
+
+  wikipedia_url: "",
+
+  image_url: ""
+}
+```
+
+This is an architectural illustration. The existing date utilities remain the authority for the actual representation of dates and their precision.
+
+### 4.3 Field definitions
+
+| Field | Meaning | Requirement |
+|---|---|---|
+| `id` | Unique identifier | Required |
+| `title` | Display name | Required |
+| `category` | Pin category identifier | Required |
+| `significance` | Significance classification | Existing |
+| `description` | Descriptive information | Optional |
+| `latitude` | Geographic latitude | Required when located |
+| `longitude` | Geographic longitude | Required when located |
+| `date` | Full temporal information | Canonical date representation |
+| `year` | Integer or numeric timeline projection | Derived |
+| `group_id` | Associated group identifier | Optional |
+| `source` | Origin of the information | Optional |
+| `source_query` | Original search query, where known | Optional |
+| `links` | Associated external links | Optional |
+| `wikipedia_url` | Wikipedia reference | Optional |
+| `image_url` | Associated image | Optional |
+
+### 4.4 Temporal information
+
+The full date object is authoritative.
+
+The application must retain the ability to represent:
+
+- BCE and CE dates.
+- Dates known only to a year.
+- Dates known to a month.
+- Exact calendar dates.
+- Dates with time information.
+- Uncertain or approximate dates where supported.
+- Start and end dates.
+- Entities that exist across a period rather than at a single instant.
+
+The existing date utilities should continue to govern date interpretation and conversion.
+
+The integer `year`, which is currently useful for filtering and timeline operations, should be treated as derived information.
+
+It must not become a second independently editable source of temporal truth.
+
+Where it is retained for performance or compatibility, it must be regenerated from the authoritative date.
+
+### 4.5 Geographic information
+
+Pins should have valid geographic coordinates when their location is known.
+
+An unknown location must not be represented as an actual location at latitude zero and longitude zero.
+
+This requires care during migration because the current application sometimes uses `0,0` as a fallback for missing coordinates. That pair is also a valid geographical position.
+
+The migration process must distinguish known locations from ambiguous legacy values wherever possible. Ambiguous records should be preserved for review rather than silently altered.
+
+### 4.6 Pin categories
+
+There are fourteen established categories.
+
+| Category ID | Display name |
+|---|---|
+| `people` | People |
+| `organisations` | Organisations |
+| `livingEntities` | Living Entities |
+| `artificialAgents` | Artificial Agents |
+| `events` | Events |
+| `phenomena` | Phenomena |
+| `conflicts` | Conflicts |
+| `places` | Places |
+| `objects` | Objects |
+| `technology` | Technology |
+| `works` | Works |
+| `concepts` | Concepts & Ideas |
+| `sciences` | Sciences |
+| `weather` | Weather |
+
+These identifiers are established in the existing `CATEGORY_DEFS` and `CATEGORY_COLORS` structures in `src/lib/mapUtils.js`.
+
+They are canonical category identifiers and should remain stable.
+
+The display label may be different from the identifier. For example, the category identifier `concepts` has the display name "Concepts & Ideas".
+
+### 4.7 Categories are independent of search-card availability
+
+A category is a classification of information.
+
+A search card is one possible interface for discovering that information.
+
+The existence of a category must not depend on the existence of a dedicated search card.
+
+Technology, Concepts & Ideas and Sciences already exist as categories even though they do not yet have their own dedicated search-card architectures.
+
+Custom Query can currently populate them.
+
+The future development of dedicated search cards must not require changes to the fundamental Pin model.
+
+---
+
+## 5. Notes
+
+### 5.1 Definition
+
+A Note is an independent entity containing additional information.
+
+It is not a child record that exists only because a Pin exists.
+
+A Note may be associated with a Pin, associated with a Group, or completely independent.
+
+Notes must survive the deletion of an associated Pin, subject to the preservation of any relationship information that remains meaningful.
+
+### 5.2 Canonical structure
+
+```js
+{
+  id: "note_123456",
+
+  title: "Additional information",
+
+  entity_label: "Example historical subject",
+
+  rows: [],
+
+  parent_pin_id: "pin_123456",
+
+  group_id: null,
+
+  location: null,
+
+  created_at: "2026-12-06T12:00:00.000Z"
+}
+```
+
+The contents and internal structure of `rows` should continue to support the existing NoteConstructor and query-result formats.
+
+### 5.3 Note relationships
+
+A Note may have:
+
+- One optional parent Pin under the current model.
+- One optional Group association.
+- No association at all.
+
+A Note with no parent Pin is still a complete and valid entity.
+
+### 5.4 Independent geographical location
+
+A Note must be capable of having its own geographical location.
+
+This is important because some information is geographically meaningful without necessarily being attached to a particular Pin.
+
+The canonical location is optional:
+
+```js
+location: {
+  latitude: 51.5072,
+  longitude: -0.1276
+}
+```
+
+An independent Note uses this location when displayed geographically.
+
+### 5.5 Location inherited from a Pin
+
+Where a Note has a `parent_pin_id`, its effective geographical location is obtained from the associated Pin.
+
+There should not be two competing authoritative locations for a linked Note.
+
+The behaviour is:
+
+1. A linked Note uses its parent's location.
+2. Changes to the parent Pin's location are reflected by the Note.
+3. If the Note is detached, its current effective location is retained as its independent location.
+4. If the parent Pin is deleted, the Note is preserved and its last known geographical position is retained where available.
+
+A Note should never unexpectedly lose its geographical position merely because a relationship changes.
+
+### 5.6 Group association
+
+A Group association may help organise Notes, but it should not dictate their location.
+
+In particular, a Note associated with a Group but not a Pin should be able to retain its own independent location.
+
+The existing behaviour of copying coordinates from a representative Pin in a group should not remain the canonical location mechanism.
+
+### 5.7 Future multiple relationships
+
+The present model supports one optional parent Pin.
+
+A future requirement may allow a Note to connect to several Pins or other entity types.
+
+This should eventually be represented through an explicit relationship structure rather than by adding more parent fields to the Note.
+
+For example:
+
+```js
+{
+  note_id: "note_123456",
+  target_type: "pin",
+  target_id: "pin_123456"
+}
+```
+
+This is a future architectural possibility, not a requirement for the current implementation.
+
+The present model must simply avoid making such an extension unnecessarily difficult.
+
+---
+
+## 6. Groups
+
+### 6.1 Definition
+
+A Group is an independent record used to organise related Pins and, where appropriate, Notes.
+
+A Group owns its own name and colour.
+
+These properties must not be duplicated across every associated record.
+
+### 6.2 Canonical structure
+
+```js
+{
+  id: "group_123456",
+
+  name: "Roman Britain",
+
+  color: "#888888"
+}
+```
+
+### 6.3 Pin relationship
+
+Pins refer to Groups through:
+
+```js
+group_id: "group_123456"
+```
+
+The Group record is the sole authority for its name and colour.
+
+A Pin should not maintain separate copies of those properties.
+
+### 6.4 Group operations
+
+Renaming a Group changes the Group record only.
+
+Changing its colour changes the Group record only.
+
+Associated Pins and Notes obtain the current group information through their relationship.
+
+Deleting a Group must not automatically delete its Pins or Notes. It should remove or resolve their Group associations while preserving the underlying records.
+
+### 6.5 Original search provenance
+
+The existing field `search_query` requires special treatment.
+
+It currently serves more than one purpose.
+
+Some search operations store the original search term in this field. Other operations use it as a copy of the Group name.
+
+Furthermore, the current group-renaming mechanism updates `search_query` across all Pins in the Group, meaning that original query information may already have been overwritten in some records.
+
+The canonical model separates these concepts:
+
+- `group_id` identifies the Group.
+- The Group record contains its name and colour.
+- `source_query` records the original search query where that information is available.
+
+The migration will preserve the existing `search_query` value as `source_query`.
+
+Where an earlier group rename has already overwritten the original query, the original cannot be reconstructed reliably. The migration must preserve the value that actually exists and must not pretend that it is necessarily the original query.
+
+New group renames must never change `source_query`.
+
+This removes the duplication while retaining useful provenance.
+
+---
+
+## 7. Polygons
+
+### 7.1 Definition
+
+Polygons represent geographical areas, ranges, boundaries or other spatial overlays.
+
+They are independent geographical records.
+
+They are not simply decorative properties of Pins.
+
+Examples in TimesPast include:
+
+- Living-entity distribution ranges.
+- Phenomena represented by geographical hulls.
+- Other geographical areas produced from external data sources.
+
+### 7.2 Canonical structure
+
+```js
+{
+  id: "polygon_123456",
+
+  label: "Example geographical range",
+
+  geojson: {},
+
+  color: "#3388ff",
+
+  source: "GBIF",
+
+  layer: "livingEntities"
+}
+```
+
+The exact GeoJSON structure must be preserved.
+
+The model should not unnecessarily constrain the geometry to a single polygon shape if a valid GeoJSON Feature or FeatureCollection is required.
+
+### 7.3 Persistence
+
+Ordinary Polygons are authoritative geographical data.
+
+They must be included in named sessions and complete JSON exports.
+
+They must be restored correctly when a session is loaded.
+
+They must also be removed by Clear Session.
+
+### 7.4 Distinction from weather contours
+
+Weather contours are not the same as ordinary stored Polygons.
+
+They are derived display data generated from ERA5 observations, the selected temporal position and the active weather variables.
+
+They must be regenerated rather than treated as independent Polygon records.
+
+---
+
+## 8. Weather Track Definitions
+
+### 8.1 Definition
+
+A Weather Track Definition describes a geographical location and a requested period of historical weather data.
+
+The definition is the persistent information.
+
+The retrieved observations are temporary supporting data.
+
+### 8.2 Canonical structure
+
+```js
+{
+  id: "track_123456",
+
+  label: "London",
+
+  latitude: 51.5072,
+
+  longitude: -0.1276,
+
+  start_date: "1940-01-01",
+
+  end_date: "2026-12-06"
+}
+```
+
+### 8.3 Stable identity
+
+A track must have an identity independent of its display name.
+
+The current implementation uses the display name as the cache key. This is insufficient because:
+
+- Two different places may have the same display name.
+- A place name may change.
+- Different date ranges may be requested for the same location.
+- A display label should not determine the identity of the saved record.
+
+The canonical model therefore uses a unique track ID.
+
+### 8.4 Temporal intent
+
+The track's start and end dates are part of its identity and must be saved.
+
+The date range is established when the user creates the track, using the timeline range and the existing ERA5 date-range calculation.
+
+Once created, the saved track represents that requested period.
+
+Changing the application's timeline must not silently rewrite the track definition.
+
+Changing a track's requested period should be an explicit operation that results in the necessary data being retrieved again.
+
+### 8.5 Retrieved observations
+
+ERA5 hourly observations are retrieved data, not authoritative session records.
+
+They should be held in a temporary cache.
+
+The cache may contain:
+
+- Loading state.
+- Progress information.
+- Grid-point coordinates.
+- Hourly weather observations.
+- Retrieved boundary geometry.
+- Error information.
+
+These values do not belong in the canonical saved session.
+
+### 8.6 Session restoration
+
+When a session is restored:
+
+1. Restore each Weather Track Definition.
+2. Recreate the temporary cache entry.
+3. Retrieve the required ERA5 observations using the saved coordinates and date range.
+4. Retrieve the geographical boundary.
+5. Regenerate the weather contours.
+
+A failed retrieval must not silently delete the saved definition.
+
+The definition should remain available, with a visible error state and an opportunity to retry.
+
+### 8.7 Weather display settings
+
+The following are session settings and should be saved:
+
+- Active weather variables.
+- Whether boundaries are displayed.
+- Hidden Weather Track IDs.
+
+These control the presentation of the retrieved data.
+
+### 8.8 Derived weather contours
+
+Weather contours are generated from:
+
+- Retrieved ERA5 hourly observations.
+- The current temporal position of the Pinpointer.
+- Selected weather variables.
+- The active and visible Weather Track Definitions.
+
+They are not saved as independent Polygons.
+
+This avoids storing large amounts of reproducible information.
+
+---
+
+# Part III — Relationships and extensibility
+
+## 9. Relationship model
+
+The current relationships are:
+
+```text
+                         TIMESPAST
+                             |
+              +--------------+--------------+
+              |              |              |
+             PINS           NOTES          GROUPS
+              |              |              |
+              |              +--------------+
+              |                 optional
+              |              association
+              |
+              +---- group_id ----------> GROUP
+              |
+              |
+              +---- parent_pin_id ------> PIN
+                                            ^
+                                            |
+                                  optional Note relationship
+
+
+             POLYGONS
+                 |
+          Independent geographical
+                records
+
+
+       WEATHER TRACK DEFINITIONS
+                 |
+          Retrieved ERA5 data
+                 |
+          Derived weather contours
+```
+
+### 9.1 Relationship rules
+
+- A Pin may have no Group or one Group.
+- A Group may contain many Pins.
+- A Group may be associated with Notes.
+- A Note may have no parent Pin or one parent Pin under the current model.
+- A Note may have its own location.
+- A Note may exist without any Group or Pin.
+- Polygons are independent geographical records.
+- Weather Track Definitions are independent of Pins and Polygons.
+- Weather observations are associated with Weather Track Definitions but are not persistent session entities.
+- Derived weather contours are generated from the relevant observations and display settings.
+
+## 10. Extensibility beyond the current entities
+
+The canonical model must not assume that everything TimesPast will ever represent is a Pin or Polygon.
+
+Future development may justify additional entity types.
+
+Illustrative possibilities include:
+
+- Routes or trajectories.
+- Networks and connections.
+- Geographical collections.
+- Temporal datasets.
+- Structured documents.
+- Measurements or observations.
+- Other forms of spatial or non-spatial information.
+
+These are possibilities, not current implementation requirements.
+
+### 10.1 Extensibility principles
+
+A future entity type should have:
+
+1. A clearly defined purpose.
+2. Its own appropriate data structure.
+3. A stable identifier.
+4. Explicit relationships to other entities where needed.
+5. A defined persistence and migration strategy.
+6. Reusable domain operations.
+7. A way to be accessed by both graphical and command interfaces where appropriate.
+
+The solution is not to force every future record into an enormous generic object.
+
+The solution is to introduce new first-class models when their meaning warrants them, while keeping shared infrastructure reusable.
+
+---
+
+# Part IV — Categories and search architecture
+
+## 11. Category registry
+
+The fourteen Pin categories should be defined centrally.
+
+The current `CATEGORY_DEFS` and `CATEGORY_COLORS` in `src/lib/mapUtils.js` are an existing foundation.
+
+The target architecture should avoid maintaining separate, manually duplicated category lists in different components.
+
+A central category definition should be the authority for:
+
+- Stable category ID.
+- Display name.
+- Layer identifier.
+- Colour.
+- Other shared category metadata where appropriate.
+
+The Add Pin Form should derive its available categories from this central definition rather than maintaining an incomplete parallel list.
+
+This will ensure that new categories become available consistently throughout the application.
+
+## 12. Search cards
+
+### 12.1 Purpose
+
+A Search Card is a graphical interface through which the user initiates a search or other discovery operation.
+
+It is an interface component, not the location of the underlying search algorithm.
+
+### 12.2 Responsibilities
+
+A Search Card should be responsible for:
+
+- Presenting search controls.
+- Managing dropdowns and selections.
+- Collecting and validating immediate user input.
+- Managing card-specific interaction state.
+- Showing progress.
+- Presenting candidate results where disambiguation is required.
+- Passing the selected options to the appropriate shared function.
+- Displaying the returned results or reporting errors.
+
+### 12.3 Responsibilities it should not own
+
+A Search Card should not contain the substantive implementation of:
+
+- Database searches.
+- SPARQL query construction.
+- API retrieval algorithms.
+- Domain-specific data processing.
+- Geographical calculations.
+- Temporal calculations.
+- Entity-to-Pin conversion logic.
+- General-purpose validation or transformation that other interfaces will need.
+
+Those operations belong in reusable domain modules, principally under `/src/lib`.
+
+### 12.4 Search algorithms
+
+Each search category may have its own search algorithms.
+
+For example, future Technology, Concepts & Ideas and Sciences search functionality should have reusable implementations in the library.
+
+Illustrative structure:
+
+```text
+/src
+  /components
+    /layers
+      TechnologySearch.jsx
+      ConceptsSearch.jsx
+      SciencesSearch.jsx
+
+  /lib
+    technologySearchUtils.js
+    conceptsSearchUtils.js
+    sciencesSearchUtils.js
+```
+
+The names are illustrative. The important rule is that the actual search operations live in shared modules.
+
+### 12.5 Search-card coverage
+
+Dedicated search cards are to be created for the layers that do not yet have them.
+
+The explicitly identified initial additions are:
+
+- Technology.
+- Concepts & Ideas.
+- Sciences.
+
+A full category-by-category review should establish whether further layers also require dedicated search cards.
+
+The lack of a dedicated card must not prevent a category from being populated through Custom Query or other shared search functionality.
+
+### 12.6 Search results
+
+Search utilities should return records in the canonical data model.
+
+A search should not produce a second, competing version of a Pin simply because it was initiated from a different interface.
+
+Searches may also produce other appropriate data types, such as Polygons, where the underlying operation justifies them.
+
+Search functionality must not assume that every useful result is necessarily a Pin.
+
+---
+
+# Part V — Shared application services and the console
+
+## 13. One application, multiple interfaces
+
+The graphical application and the console are two interfaces to the same underlying capabilities.
+
+They must not become separate implementations of TimesPast.
+
+The architectural relationship is:
+
+```text
+             GRAPHICAL INTERFACE
+                      |
+                Search Cards
+                      |
+                      |
+                 CONSOLE
+                      |
+              Console Commands
+                      |
+                      v
+             SHARED APPLICATION
+                 CAPABILITIES
+                      |
+                      v
+                /src/lib
+                      |
+             Domain operations,
+             search algorithms,
+             data processing,
+             external retrieval,
+             validation and
+             transformations
+```
+
+The diagram represents shared domain functionality, not a requirement that every operation must follow exactly the same component path.
+
+## 14. Shared utility architecture
+
+Substantive functionality should be implemented once and made available to every appropriate interface.
+
+Examples include:
+
+- Searching external databases.
+- Constructing and executing queries.
+- Resolving entities.
+- Fetching external records.
+- Converting search results into canonical Pins.
+- Fetching geographical boundaries.
+- Calculating geographical hulls.
+- Retrieving ERA5 data.
+- Deriving ERA5 date ranges.
+- Calculating weather contours.
+- Building and validating Notes.
+- Importing and exporting records.
+- Migrating legacy data.
+
+A shared function should not need to know whether it was invoked by a Search Card, Console Command or another interface.
+
+Where practical, it should accept explicit options and return a predictable result.
+
+## 15. The role of application handlers
+
+React handlers and state-management functions may coordinate the shared operations with application state.
+
+They may:
+
+- Invoke shared utility functions.
+- Update React state.
+- Trigger notifications.
+- Manage interface loading states.
+- Pass results into the relevant application collections.
+
+They should not become the only location where a substantive domain operation exists.
+
+The eventual goal is for graphical and command interfaces to invoke the same application capability, with their own interface-specific handling around it.
+
+## 16. The console's purpose
+
+The TimesPast console is intended primarily to make the application easier for an LLM to operate.
+
+It is also intended to provide a useful command interface for technically minded users.
+
+This is a central design objective, not an incidental feature.
+
+The console should allow an LLM or human operator to perform meaningful application operations without needing to navigate every graphical control.
+
+Its purpose is to expose the capabilities of TimesPast in a predictable, discoverable and reusable form.
+
+### 16.1 Functional parity
+
+The console should progressively reach functional parity with the graphical application.
+
+This means that meaningful application operations should be accessible through commands where they have a suitable command representation.
+
+These include, as appropriate:
+
+- Searching all supported categories.
+- Creating and editing Pins.
+- Deleting Pins.
+- Managing Groups.
+- Creating, editing and associating Notes.
+- Managing Polygons.
+- Creating and managing Weather Tracks.
+- Controlling timeline and layer settings.
+- Saving and loading sessions.
+- Importing and exporting data.
+- Inspecting application records and state.
+
+Functional parity does not require reproducing the graphical appearance of the application in the console.
+
+It means that the same underlying capabilities are accessible.
+
+### 16.2 Command implementation
+
+Console commands should be adapters to shared application capabilities.
+
+A command may:
+
+- Parse its arguments.
+- Validate command-specific input.
+- Request disambiguation where required.
+- Call the appropriate shared function.
+- Return a result in a consistent format.
+
+It should not contain an independent implementation of a search algorithm that already exists elsewhere.
+
+For example, a graphical Technology Search and a console Technology Search should both invoke the same underlying operation:
+
+```js
+searchTechnology(options)
+```
+
+The graphical card collects options through its controls.
+
+The console obtains them through command arguments.
+
+The search itself is performed only once.
+
+### 16.3 Command discoverability
+
+An LLM must be able to discover what the console can do.
+
+The command system should provide:
+
+- A complete command list.
+- Clear descriptions.
+- Explicit usage information.
+- Available arguments and options.
+- Required and optional parameters.
+- Expected result types.
+- Examples.
+- Error descriptions.
+
+A future machine-readable command description should be available so that an LLM does not have to infer command syntax from informal text.
+
+### 16.4 Predictable command behaviour
+
+Commands should be designed for unambiguous execution.
+
+They should favour:
+
+- Explicit arguments.
+- Stable category identifiers.
+- Stable record IDs.
+- Predictable defaults.
+- Consistent result structures.
+- Clear success and failure reporting.
+
+Commands should not depend on undocumented interface state or assumptions about what the user selected previously.
+
+### 16.5 Interactive and automated execution
+
+The console should support both human interaction and automated operation.
+
+An interactive command may ask the user to select one of several candidate results.
+
+An automated command should be able to accept an explicit selection or return the available candidates in a structured form so that an LLM can decide what to do next.
+
+A command must not depend on an interactive prompt for its essential operation to be possible.
+
+### 16.6 Structured output
+
+Console output should be intelligible to a human and usable by an LLM.
+
+Where appropriate, commands should return structured information containing:
+
+- Success or failure.
+- The command performed.
+- Records created or changed.
+- Stable record IDs.
+- Relevant counts.
+- Warnings.
+- Errors and useful details.
+
+A future result might look like:
+
+```js
+{
+  ok: true,
+
+  command: "search technology",
+
+  result: {
+    pins_added: 4,
+
+    group_id: "group_123456",
+
+    pin_ids: [
+      "pin_123",
+      "pin_124",
+      "pin_125",
+      "pin_126"
+    ]
+  },
+
+  warnings: []
+}
+```
+
+This is illustrative, not a requirement for this exact property naming.
+
+### 16.7 Safe operation
+
+Commands that make destructive changes must have explicit safeguards.
+
+In particular, clearing an entire session should require an explicit confirmation mechanism that works in both interactive and automated contexts.
+
+The console must not rely solely on a browser confirmation popup that an automated operator cannot meaningfully control.
+
+### 16.8 Command transports
+
+The command runner should remain independent of the mechanism through which a command arrives.
+
+The existing console, URL-command execution and potential future WebSocket or other automated interfaces should all route through the same command execution architecture.
+
+The transport must not contain a separate implementation of the operation.
+
+---
+
+# Part VI — Sessions and persistence
+
+## 17. What constitutes a session?
+
+A session represents the current body of work and the meaningful exploration state associated with it.
+
+It includes both information and the settings necessary to interpret or display that information.
+
+### 17.1 Canonical session contents
+
+A complete session should include:
+
+- Pins.
+- Notes.
+- Groups.
+- Ordinary Polygons.
+- Weather Track Definitions.
+- Active layers.
+- Timeline range.
+- Current temporal Pinpointer position.
+- Relevant search state.
+- Weather display settings.
+
+It should not include large amounts of reproducible derived information.
+
+### 17.2 Proposed canonical session structure
+
+```js
+{
+  schema_version: 1,
+
+  pins: [],
+
+  notes: [],
+
+  groups: [],
+
+  polygons: [],
+
+  weather_tracks: [],
+
+  settings: {
+    active_layers: [],
+
+    timeline: {
+      range: {
+        start: -3000,
+        end: 2026
+      },
+
+      pointer: null
+    },
+
+    search_query: "",
+
+    weather: {
+      active_variables: [
+        "rain",
+        "wind",
+        "temperature"
+      ],
+
+      show_boundary: false,
+
+      hidden_track_ids: []
+    }
+  }
+}
+```
+
+The values are illustrative.
+
+The timeline pointer should preserve the actual temporal value used by the application, including any precision the existing timeline utilities support.
+
+### 17.3 Schema version
+
+Every canonical saved session must contain a schema version.
+
+This allows the application to identify the format it is reading and migrate older sessions deliberately.
+
+A version number is essential because the data model is evolving.
+
+The application must not rely on every component independently understanding every historical version of a record.
+
+Migration should happen at the persistence boundary.
+
+## 18. Saving and restoring sessions
+
+A session must be a coherent snapshot.
+
+Saving captures the authoritative information and relevant settings at that point.
+
+Loading restores that snapshot consistently.
+
+An absent property in an older session must be handled through migration defaults.
+
+When a complete session is loaded, old state must not remain accidentally present merely because the incoming file omitted a field.
+
+An empty array is meaningful.
+
+For example:
+
+```js
+{
+  pins: [],
+  notes: [],
+  groups: [],
+  polygons: []
+}
+```
+
+means that those collections are empty.
+
+It must not be interpreted as an instruction to leave the current collections unchanged.
+
+## 19. Clear Session
+
+Clear Session has one unambiguous meaning:
+
+**Clear all data in the active session, regardless of entity type.**
+
+There is no separate pin-workspace-only interpretation.
+
+It must clear:
+
+- Pins.
+- Notes.
+- Groups.
+- Ordinary Polygons.
+- Weather Track Definitions.
+- Retrieved weather cache.
+- Derived weather contours.
+- Weather visibility and display state.
+- Active layers.
+- Timeline settings.
+- Search state.
+- Pin selections.
+- Comparison state.
+- Hidden and locked Pin states.
+- Other session-owned data and transient results.
+
+It must also reset the relevant display settings to the application's defined defaults.
+
+The operation must leave no visual remnants of data that has been cleared.
+
+### 19.1 Saved named sessions
+
+Clear Session clears the currently active workspace.
+
+It does not automatically delete separately saved named session snapshots.
+
+Those remain independently saved records that the user may choose to load later.
+
+Deleting saved named sessions is a separate operation.
+
+### 19.2 Application-wide preferences
+
+Application-wide preferences, such as a user's general interface preference or map-tile choice, should remain conceptually separate from session content.
+
+Clear Session resets the working session, not the application installation or its unrelated configuration.
+
+---
+
+# Part VII — Import and export
+
+## 20. JSON
+
+JSON is the complete TimesPast interchange and session format.
+
+It must be capable of preserving the authoritative data needed to reconstruct a complete session.
+
+### 20.1 Canonical JSON export
+
+A complete export should include:
+
+- Pins.
+- Notes.
+- Groups.
+- Ordinary Polygons.
+- Weather Track Definitions.
+- Session settings.
+- Schema version.
+- Application version where available.
+- Export timestamp.
+
+It should not include:
+
+- ERA5 hourly observations.
+- Derived weather contours.
+- Temporary loading and progress information.
+- Other readily reproducible caches.
+
+### 20.2 Canonical JSON import
+
+The importer must:
+
+1. Read the file.
+2. Identify its format and schema version.
+3. Recognise supported legacy formats.
+4. Migrate legacy structures.
+5. Validate the canonical result.
+6. Check relationships and identifiers.
+7. Apply the requested import mode.
+8. Restore all supported collections and settings consistently.
+
+### 20.3 Replace and merge
+
+Two distinct import behaviours are required.
+
+**Replace**
+
+The imported dataset replaces the corresponding active dataset.
+
+This is the natural behaviour for restoring a complete session.
+
+**Merge**
+
+The imported records are added to the current dataset, subject to duplicate and relationship handling.
+
+This is useful when adding additional information to existing work.
+
+The operation must be explicit.
+
+An import must never silently mix replacement and merge behaviour between different collections.
+
+### 20.4 Legacy JSON support
+
+Existing JSON exports and session snapshots use `events` rather than `pins`.
+
+They may also contain:
+
+- `notes`
+- `groups`
+- `session`
+- `activeLayers`
+- `timeRange`
+- `polygons` in some session formats
+
+The migration layer must recognise those structures.
+
+The current JSON export omits some information that is present in named session snapshots, particularly Polygons. The canonical export must eliminate this asymmetry.
+
+## 21. CSV
+
+CSV remains primarily a tabular interchange format.
+
+It is not intended to replace the full JSON session format.
+
+### 21.1 Pin records
+
+CSV export and import should support the essential Pin information:
+
+- ID.
+- Title.
+- Category.
+- Significance.
+- Description.
+- Latitude.
+- Longitude.
+- Full date information.
+- Group ID.
+- Group name.
+- Group colour.
+- Source.
+- Original search query.
+- External links where practical.
+
+### 21.2 Dates
+
+CSV must preserve the Pin's full temporal information as far as the format permits.
+
+The import/export cycle must not silently discard:
+
+- End dates.
+- Date ranges.
+- Month and day precision.
+- Time precision where represented.
+
+A Pin must not return from a CSV round trip with less temporal information simply because the importer or exporter only handled its start year.
+
+### 21.3 Groups
+
+CSV is a flat format, so Group information may need to be represented alongside individual Pin rows.
+
+That is acceptable as an interchange representation.
+
+On import, the application must reconstruct one authoritative Group record and associate Pins through `group_id`.
+
+Repeated group names and colours in CSV must not result in duplicated canonical Group records.
+
+### 21.4 Notes
+
+The existing extended CSV format supports structured Note blocks.
+
+That functionality should be preserved and brought into line with the canonical Note model.
+
+The format should support:
+
+- Note identity.
+- Title.
+- Content rows.
+- Parent Pin relationship.
+- Group association.
+- Independent geographical location.
+- Creation timestamp.
+
+### 21.5 Information outside CSV scope
+
+CSV is not expected to contain:
+
+- Polygon GeoJSON.
+- ERA5 hourly observations.
+- Weather Track Definitions.
+- Derived weather contours.
+- Complete session display settings.
+
+Those belong in JSON.
+
+---
+
+# Part VIII — Migration from the existing application
+
+## 22. Migration principles
+
+The migration must be deliberate, incremental and reversible where practical.
+
+The application currently contains useful working functionality. Refactoring must not become an excuse to replace working systems unnecessarily.
+
+The following rules apply:
+
+1. Preserve existing records.
+2. Do not perform indiscriminate text replacement.
+3. Do not change legitimate uses of the term `event`.
+4. Do not remove legacy structures before checking their dependencies.
+5. Introduce migration utilities before changing the live data model.
+6. Test each contained stage before moving on.
+7. Keep the graphical application operational throughout the process wherever possible.
+
+## 23. Existing-to-canonical field migration
+
+| Existing structure or field | Canonical destination | Treatment |
+|---|---|---|
+| `events` collection | `pins` | Rename collection |
+| `event` map record | `pin` | Rename where it means a Pin |
+| Pin `id` | Pin `id` | Preserve |
+| Pin `category` | Pin `category` | Preserve |
+| Pin `date` | Pin `date` | Preserve |
+| Pin `year` | Derived timeline value | Recalculate where reliable |
+| Pin `search_group` | `group_id` | Rename |
+| Pin `search_query` | `source_query` | Preserve current value |
+| Pin `search_color` | Group `color` | Remove duplication |
+| Group `id` | Group `id` | Preserve |
+| Group `name` | Group `name` | Preserve |
+| Group `color` | Group `color` | Preserve |
+| Note `parent_pin_id` | `parent_pin_id` | Preserve |
+| Note `search_group` | `group_id` | Migrate |
+| Note `search_color` | Group lookup | Remove duplication |
+| Note coordinates | `location` or inherited Pin location | Resolve carefully |
+| Ordinary `polygons` | `polygons` | Preserve |
+| Weather cache key | Weather Track ID | Replace display-name identity |
+| Weather cache dates | Track definition dates | Add persistent fields |
+| `HistoricalEvent` schema | Retired legacy structure | Remove after dependency check |
+
+## 24. Specific legacy considerations
+
+### 24.1 The `events` collection
+
+The current application uses the name `events` for the main Pin collection.
+
+This appears throughout the application, including:
+
+- `src/pages/Map.jsx`
+- `src/hooks/useMapHandlers.js`
+- `src/lib/mapUtils.js`
+- `src/lib/sessionUtils.js`
+- CSV utilities and export functions
+- Console command state and exports
+
+The migration should rename the collection conceptually and then update code references deliberately.
+
+It must not replace every occurrence of `event` or `events`.
+
+The Events category remains valid.
+
+Weather events remain valid.
+
+Other genuine uses of the term remain valid.
+
+### 24.2 Group field migration
+
+The current implementation stores Group information both in the Group collection and on individual Pins.
+
+The migration must:
+
+1. Preserve Group IDs.
+2. Preserve the authoritative Group record where one exists.
+3. Associate Pins through `group_id`.
+4. Reconstruct missing Groups from legacy Pin information where necessary.
+5. Preserve the existing search-query value as `source_query`.
+6. Resolve conflicting legacy names and colours carefully.
+7. Remove duplicated Group name and colour fields from canonical Pins.
+
+If the legacy Group collection is absent, it may be reconstructed from the existing Pin fields.
+
+If several Pins belonging to the same Group disagree about its name or colour, the migration should use the available authoritative Group record where possible and report unresolved conflicts rather than silently choosing an arbitrary value.
+
+### 24.3 Note location migration
+
+The current implementation assigns Notes coordinates from their parent Pin or a representative Group Pin, otherwise defaulting to zero.
+
+The canonical model must distinguish between:
+
+- A location inherited from a parent Pin.
+- An independent location.
+- An unknown location.
+
+Because zero latitude and zero longitude are valid coordinates, the migration must not automatically interpret every `0,0` pair as missing.
+
+Where a legacy Note has a parent Pin, its effective location can be resolved from that Pin.
+
+Where no parent exists, the existing coordinates should be preserved for review and interpreted carefully.
+
+### 24.4 HistoricalEvent
+
+The legacy `HistoricalEvent` schema is obsolete.
+
+It should not remain as a parallel definition of the fundamental TimesPast data model.
+
+The client source inventory does not indicate a need for it in the current Pin architecture. Nevertheless, dependencies must be checked before removal.
+
+Once any remaining dependencies have been dealt with, the schema should be retired.
+
+The retirement of the schema must not prevent the application from importing older TimesPast data.
+
+Legacy data compatibility belongs in the migration layer, not in a permanent second entity model.
+
+---
+
+# Part IX — Current source assessment
+
+## 25. Existing architecture that should be retained and developed
+
+The current application already contains several examples of the intended architecture.
+
+This is not a proposal to replace the entire search architecture.
+
+It is a proposal to establish the existing good patterns consistently and correct any places where functionality has drifted into an interface component.
+
+### 25.1 Shared utilities
+
+Examples include:
+
+| File | Existing responsibility |
+|---|---|
+| `src/lib/wikidataUtils.js` | Wikidata resolution, SPARQL operations and search-result construction |
+| `src/lib/geoUtils.js` | Geographical retrieval and processing |
+| `src/lib/nominatimUtils.js` | Geocoding and location boundaries |
+| `src/lib/openMeteoUtils.js` | ERA5 retrieval and date-range calculation |
+| `src/lib/weatherContourUtils.js` | Weather contour generation |
+| `src/lib/noteUtils.js` | Reusable Note construction helpers |
+| `src/lib/mapUtils.js` | Category definitions and map utilities |
+| `src/lib/csvUtils.js` | CSV-to-record conversion |
+| `src/lib/csvExport.js` | CSV record export |
+| `src/lib/sessionUtils.js` | Session snapshot and storage operations |
+
+These libraries provide a solid starting point.
+
+In particular, the existing comments in `openMeteoUtils.js` and `noteUtils.js` already express the intention that reusable logic should be callable from multiple interfaces.
+
+### 25.2 Search cards
+
+The current search-card components include:
+
+- `PeopleSearch.jsx`
+- `OrganisationSearch.jsx`
+- `EventSearch.jsx`
+- `LivingEntitiesSearch.jsx`
+- `ArtificialAgentsSearch.jsx`
+- `PhenomenaSearch.jsx`
+- `WeatherSearch.jsx`
+- `CustomQueryPanel.jsx`
+
+Their architecture should be reviewed for consistency, not wholesale rewritten.
+
+Where a card contains substantive domain logic, that logic should be moved into an appropriate reusable utility.
+
+Where a card calls an existing shared utility, that is generally the intended pattern.
+
+### 25.3 Category parity
+
+`mapUtils.js` already defines all fourteen categories.
+
+`AddPinForm.jsx` currently defines only eleven.
+
+Technology, Concepts & Ideas and Sciences are missing from its `PIN_TYPES` and related category mapping.
+
+The Add Pin Form should eventually use the same central category definition as the rest of the application.
+
+This is a consistency requirement, not a reason to redesign the form.
+
+### 25.4 Session handling
+
+`sessionUtils.js` currently saves:
+
+- `events`
+- `notes`
+- `groups`
+- `activeLayers`
+- `timeRange`
+- `polygons`
+
+This is a useful foundation.
+
+The current session system does not yet include Weather Track Definitions or weather display settings.
+
+The JSON export/import paths are also not consistent with the named-session snapshot structure.
+
+These areas must be brought into alignment.
+
+### 25.5 Weather tracks
+
+`WeatherSearch.jsx` derives an ERA5 date range and passes it to `handleWeatherTrackSetup`.
+
+The shared ERA5 utilities already contain the underlying date-range and retrieval operations.
+
+However:
+
+- The track cache is keyed by display name.
+- The saved definition does not retain the requested start and end dates.
+- The retrieved weather data is held in the cache.
+- Named sessions do not yet preserve Weather Track Definitions.
+- A failed retrieval currently removes the cache entry.
+
+The canonical implementation should separate the persistent track definition from its temporary retrieval state.
+
+### 25.6 Console
+
+The current console has a useful foundation:
+
+- A command registry.
+- Individual command modules.
+- A command runner.
+- A console context.
+- URL-based command execution.
+- A foundation for future WebSocket command transport.
+
+The search command already defines flags for all fourteen categories, but only a subset currently invoke working search handlers. Other flags report that their functionality is coming soon.
+
+The console's current `appState` also exposes only part of the application's state. It does not yet represent the complete Polygon and Weather Track model.
+
+The command architecture should be expanded around shared application capabilities, rather than implementing the missing functionality independently inside command files.
+
+---
+
+# Part X — Implementation plan
+
+## 26. Implementation sequence
+
+The following order is intended to minimise unnecessary rework and protect existing functionality.
+
+### Stage 1 — Establish the canonical data contract
+
+Create the canonical definitions and reusable data utilities.
+
+Establish:
+
+- Pin structure.
+- Note structure.
+- Group structure.
+- Polygon structure.
+- Weather Track Definition structure.
+- Category registry.
+- Validation rules.
+- Authoritative versus derived fields.
+
+No broad UI changes at this stage.
+
+### Stage 2 — Introduce migration utilities
+
+Create functions that can recognise and transform legacy records.
+
+These should cover:
+
+- Legacy Pin records.
+- Legacy Group fields.
+- Legacy Note relationships and locations.
+- Legacy session snapshots.
+- Legacy JSON exports.
+- Legacy CSV headers where appropriate.
+
+Migration must be independently testable before it is used by live application state.
+
+### Stage 3 — Establish canonical Pin handling
+
+Introduce the `pins` collection and update the relevant application functions.
+
+Rename only those functions and variables that genuinely refer to the Pin collection.
+
+Preserve legitimate uses of `event` and `events`.
+
+### Stage 4 — Establish authoritative Groups
+
+Move group membership to `group_id`.
+
+Remove duplicated group name and colour information from canonical Pins.
+
+Preserve original search-query information as `source_query`.
+
+Update group rename, colour and deletion behaviour.
+
+### Stage 5 — Establish independent Notes
+
+Migrate Note associations.
+
+Introduce independent Note locations.
+
+Implement inherited location behaviour for linked Notes.
+
+Ensure detached Notes retain their last known location.
+
+Preserve Note content and CSV support.
+
+### Stage 6 — Establish Polygon persistence
+
+Ensure Polygons are included in:
+
+- Named session snapshots.
+- Complete JSON exports.
+- Session restoration.
+- Clear Session.
+
+Preserve their GeoJSON structure.
+
+Keep derived weather contours separate.
+
+### Stage 7 — Establish Weather Track Definitions
+
+Introduce stable track IDs.
+
+Preserve track labels, coordinates and requested date ranges.
+
+Separate saved definitions from temporary data caches.
+
+Implement session restoration and retrieval.
+
+Preserve definitions when retrieval fails.
+
+### Stage 8 — Rebuild complete session handling
+
+Introduce the versioned canonical session format.
+
+Ensure save, load and clear operations act consistently across every supported entity type.
+
+Persist the temporal Pinpointer position and weather display settings.
+
+Ensure that Clear Session removes all active session data.
+
+### Stage 9 — Rebuild JSON import/export
+
+Use the canonical session format.
+
+Support legacy formats.
+
+Support explicit replace and merge behaviour.
+
+Ensure empty collections are handled correctly.
+
+### Stage 10 — Bring CSV into alignment
+
+Preserve full date information.
+
+Update Group field names.
+
+Preserve Note blocks and independent locations.
+
+Maintain compatibility with existing exports.
+
+### Stage 11 — Complete search-card architecture
+
+Create the outstanding dedicated search cards.
+
+Initially this includes:
+
+- Technology.
+- Concepts & Ideas.
+- Sciences.
+
+Check the remaining category coverage.
+
+Move substantive search algorithms into reusable utilities.
+
+Ensure results conform to the canonical data model.
+
+### Stage 12 — Bring the console to functional parity
+
+Expand the command registry and command capabilities.
+
+Expose shared search and application operations.
+
+Add discoverable command descriptions and structured results.
+
+Ensure commands can be invoked both interactively and automatically.
+
+Avoid creating duplicate domain logic.
+
+### Stage 13 — Retire obsolete structures
+
+Once migration and dependency checks are complete:
+
+- Retire `HistoricalEvent`.
+- Remove obsolete legacy field handling from ordinary application operations.
+- Retain legacy import support in the dedicated migration layer.
+- Remove temporary compatibility adapters when they are no longer required.
+
+---
+
+# Part XI — Acceptance criteria
+
+## 27. Data integrity
+
+The migration is successful only if:
+
+- All existing Pins remain present.
+- All existing Pin identifiers are preserved unless a documented conflict requires resolution.
+- Categories remain valid.
+- Dates retain their precision.
+- Group relationships remain correct.
+- Group names and colours have one authoritative source.
+- Original search-query information is preserved where available.
+- Notes remain independent entities.
+- Notes retain their content.
+- Notes with parent Pins resolve their location correctly.
+- Independent Notes can have their own locations.
+- Polygons survive save/load and export/import.
+- Weather Track Definitions survive save/load.
+- Retrieved weather data can be regenerated.
+- Derived weather contours are not unnecessarily persisted.
+
+## 28. Session integrity
+
+- Saving a session captures every supported session entity.
+- Loading a session restores every supported session entity.
+- Loading an empty collection genuinely clears that collection.
+- Loading an older session migrates it safely.
+- Clear Session clears every session-owned data type.
+- Clear Session removes derived weather displays.
+- Clearing the active session does not delete separately saved named sessions.
+
+## 29. Search architecture
+
+- Every substantive search algorithm exists in a reusable utility.
+- Search cards are responsible for interface behaviour.
+- Search results are normalised into canonical records.
+- New categories can be populated without changing the fundamental Pin model.
+- The application can add new search cards without duplicating search algorithms.
+- Search functionality can be invoked without requiring the graphical card.
+
+## 30. Console architecture
+
+- Console commands use the same underlying functions as the graphical application.
+- Commands are discoverable.
+- Command arguments are explicit.
+- Results are structured and interpretable.
+- Automated execution does not depend on human-only prompts.
+- Destructive operations have appropriate safeguards.
+- Console capability expands as graphical functionality expands.
+- No substantive domain operation needs to be implemented twice.
+
+## 31. Extensibility
+
+- New Pin categories can be introduced centrally.
+- New search cards can be added without changing the data model.
+- New domain utilities can be used by both graphical and command interfaces.
+- New first-class data types can be introduced without forcing them into the Pin model.
+- Relationships can be extended without making current Notes or Groups structurally dependent on Pins.
+- Session and import/export formats can evolve through explicit schema migrations.
+
+---
+
+# Final architectural statement
+
+TimesPast is to be built around a canonical, extensible data model and a shared collection of application capabilities.
+
+Pins are its principal geographical and temporal records, but they are not the limit of its possible data types.
+
+Notes, Groups, Polygons and Weather Track Definitions each have their own meaning and place in the model.
+
+Search cards provide graphical access to discovery operations. The console provides command-based access to those same operations, with particular attention to making TimesPast discoverable and straightforward for an LLM to operate.
+
+Neither interface should own a separate implementation of the underlying domain logic.
+
+The data model must preserve geographical and temporal meaning, avoid duplicated sources of truth, and distinguish original information from retrieved or derived information.
+
+All persistence, migration, import and export operations must respect that model.
+
+**The governing objective is that TimesPast should be able to grow in capability without its underlying architecture becoming increasingly fragmented.**

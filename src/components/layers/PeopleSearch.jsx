@@ -12,34 +12,87 @@ export default function PeopleSearch({ onSearch, onProfile, isSearching, onClose
   const [query, setQuery]           = useState("");
   const [panelState, setPanelState] = useState(PANEL_STATE.IDLE);
   const [candidates, setCandidates] = useState([]);
+  const [pendingAction, setPendingAction] = useState(null);
+  const [pendingQuery, setPendingQuery] = useState("");
+  const [resolutionMessage, setResolutionMessage] = useState("");
 
-  const handleSearch = (e) => {
-    e?.preventDefault();
-    if (query.trim()) onSearch(query.trim());
-  };
+    const dispatchCandidate = (candidate, action, searchText) => {
+    setPanelState(PANEL_STATE.IDLE);
+    setCandidates([]);
+    setPendingAction(null);
+    setResolutionMessage("");
 
-  const handleProfileClick = async () => {
-    if (!query.trim()) return;
-    setPanelState(PANEL_STATE.RESOLVING);
-    try {
-      const found = await resolveTextToEntities(query.trim(), { limit: 15 });
-      if (!found.length) { setPanelState(PANEL_STATE.IDLE); return; }
-      if (found.length === 1) {
-        setPanelState(PANEL_STATE.IDLE);
-        onProfile(found[0].qid, found[0].label);
-        return;
-      }
-      setCandidates(found);
-      setPanelState(PANEL_STATE.DISAMBIGUATING);
-    } catch {
-      setPanelState(PANEL_STATE.IDLE);
+    if (action === 'timeline') {
+      onSearch?.(candidate.qid, candidate.label, searchText);
+      return;
+    }
+
+    if (action === 'profile') {
+      onProfile?.(candidate.qid, candidate.label);
     }
   };
 
+
+  const resolveQuery = async (action) => {
+    const searchText = query.trim();
+
+    if (!searchText) return;
+
+    if (action === 'profile' && !onProfile) {
+      setResolutionMessage("Profile viewing is unavailable.");
+      return;
+    }
+
+    setPendingAction(action);
+    setPendingQuery(searchText);
+    setResolutionMessage("");
+    setPanelState(PANEL_STATE.RESOLVING);
+
+    try {
+      const found = await resolveTextToEntities(searchText, {
+        limit: 15,
+      });
+
+      if (!found.length) {
+        setPanelState(PANEL_STATE.IDLE);
+        setPendingAction(null);
+        setResolutionMessage(
+          `No Wikidata matches found for "${searchText}".`
+        );
+        return;
+      }
+
+      // A single result needs no disambiguation.
+      if (found.length === 1) {
+        dispatchCandidate(found[0], action, searchText);
+        return;
+      }
+
+      // Multiple results require an explicit choice.
+      setCandidates(found);
+      setPanelState(PANEL_STATE.DISAMBIGUATING);
+
+    } catch (err) {
+      setPanelState(PANEL_STATE.IDLE);
+      setPendingAction(null);
+      setResolutionMessage("Unable to search Wikidata. Please try again.");
+    }
+  };
+
+
+  const handleSearch = (e) => {
+    e?.preventDefault();
+    resolveQuery('timeline');
+  };
+
+
+  const handleProfileClick = () => {
+    resolveQuery('profile');
+  };
+
+
   const pickCandidate = (candidate) => {
-    setPanelState(PANEL_STATE.IDLE);
-    setCandidates([]);
-    onProfile(candidate.qid, candidate.label);
+    dispatchCandidate(candidate, pendingAction, pendingQuery);
   };
 
   const isBusy      = isSearching || panelState === PANEL_STATE.RESOLVING;
@@ -96,7 +149,12 @@ export default function PeopleSearch({ onSearch, onProfile, isSearching, onClose
                   disabled={isBusy || !query.trim()}
                   className="flex-1 flex items-center justify-center gap-1.5 bg-lime-600 hover:bg-lime-700 disabled:opacity-50 text-white text-xs font-medium px-3 py-2 rounded-lg transition-colors"
                 >
-                  {isSearching ? <Loader2 className="w-3 h-3 animate-spin" /> : <Search className="w-4 h-4" />}
+                  {(
+  isSearching ||
+  (isResolving && pendingAction === 'timeline')
+)
+  ? <Loader2 className="w-3 h-3 animate-spin" />
+  : <Search className="w-4 h-4" />}
                   Search
                 </button>
 
@@ -106,11 +164,17 @@ export default function PeopleSearch({ onSearch, onProfile, isSearching, onClose
                   disabled={isBusy || !query.trim()}
                   className="flex items-center justify-center gap-1.5 bg-gray-100 hover:bg-gray-200 disabled:opacity-50 text-gray-700 text-xs font-medium px-3 py-2 rounded-lg transition-colors"
                 >
-                  {isResolving ? <Loader2 className="w-3 h-3 animate-spin" /> : <BookOpen className="w-4 h-4" />}
+                  {isResolving && pendingAction === 'profile'
+  ? <Loader2 className="w-3 h-3 animate-spin" />
+  : <BookOpen className="w-4 h-4" />}
                   Profile
                 </button>
               </div>
-
+              {resolutionMessage && (
+  <p className="text-xs text-amber-700 dark:text-amber-300">
+    {resolutionMessage}
+  </p>
+)}
             </form>
 
           ) : (

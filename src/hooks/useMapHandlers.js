@@ -6,22 +6,31 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { useCallback } from 'react';
-import { nextGroupColor, findExistingGroup } from '@/lib/searchGroups';
+
+
+import {
+  findGroupByName,
+  resolveSearchGroup,
+  createGroup,
+  addGroupIfMissing,
+  renameGroup,
+  reconcileGroupsWithPins,
+} from '@/lib/groupUtils';
 //import { fetchLocationWeather } from '@/lib/openMeteoUtils';
-import { parseSparqlDate, datePartToYear, csvStringToDate } from '@/lib/dateUtils';
+import { parseSparqlDate, datePartToYear } from '@/lib/dateUtils';
 import {
   fetchEntityProperties,
   fetchEventData,
   resolveBinding,
   resolvedToPin,
   resolveWikipediaUrl,
-  buildPeopleSearchPins,
-  fetchPersonEventPins,
-  buildEventPins,
+  buildPeopleTimelinePins,
+  fetchPeopleProfile,
+  buildEventPinDrafts,
   buildOrgSearchPins,
   fetchEntityProfile,
   ORG_PROFILE_PROPS,
-  PERSON_PROFILE_PROPS,
+
   buildLivingEntityPins,
   LIVING_ENTITY_PROFILE_PROPS,
   buildPhenomenaSpreadPins,
@@ -36,29 +45,81 @@ import {
 } from '@/lib/wikidataUtils';
 import { fetchWikidataGeoshape, fetchGBIFOccurrences } from '@/lib/geoUtils';
 import { CATEGORY_DEFS } from '@/lib/mapUtils';
-import { csvRowsToEvents } from '@/lib/csvUtils';
+import { csvRowsToPinDrafts } from '@/lib/csvUtils';
 import { buildSessionSnapshot, saveSessionBlob, loadSessionBlob } from '@/lib/sessionUtils';
 import { downloadJson, readJsonFile }                              from '@/lib/fileUtils';
 import { resolveWebsiteDomain, fetchRdapForDomain } from '@/lib/rdapUtils';
 import { fetchGridHourlyWeather } from '@/lib/openMeteoUtils';
 import { fetchLocationBoundary } from '@/lib/nominatimUtils';
-import { createPinRecord, validatePinRecord } from '@/lib/dataModel';
+import {
+  createPinRecord,
+  validatePinRecord,
+  getPinGroupId,
+} from '@/lib/dataModel';
+import {
+  preparePinDrafts,
+  createPinId,
+  finalisePinDrafts,
+  hasValidCoordinatePair,
+} from '@/lib/pinUtils';
 
-// Checks if a timeline group with this name already exists.
-// If it does, asks the user if they want to reuse it.
-// Returns { groupId, groupColor } — either existing or new.
-function resolveGroupForSearch(searchName, groups) {
-  const existing = findExistingGroup(searchName, groups);
+// Application adapter for search Group resolution.
+//
+// Group construction and resolution belong to groupUtils.js.
+// The interface supplies the reuse decision when one is available.
+
+function resolveGroupForSearch(
+  searchName,
+  groups,
+  { reuseExisting } = {}
+) {
+  const existing = findGroupByName(searchName, groups);
+
+  let shouldReuse = false;
+
   if (existing) {
-    const reuse = window.confirm(
-      `A timeline group called "${existing.name}" already exists.\n\nAdd new pins to it?`
-    );
-    if (reuse) {
-      return { groupId: existing.id, groupColor: existing.color };
-    }
+    shouldReuse = typeof reuseExisting === 'boolean'
+      ? reuseExisting
+      : window.confirm(
+          `A timeline group called "${existing.name}" already exists.\n\n` +
+          `Add new Pins to it?`
+        );
   }
-  // No match, or user declined — create a new group
-  return { groupId: `search_${Date.now()}`, groupColor: nextGroupColor() };
+
+  const result = resolveSearchGroup(
+    searchName,
+    groups,
+    { reuseExisting: shouldReuse }
+  );
+
+  return {
+    groupId: result.group.id,
+    groupColor: result.group.color,
+    group: result.group,
+    created: result.created,
+    reused: result.reused,
+  };
+}
+
+
+
+// The map interface decides whether an unresolved Pin should be
+// manually located or given a Group fallback.
+//
+// The underlying location resolution remains in pinUtils.js.
+
+function requestPinLocationDecision(draft) {
+  const placeManually = window.confirm(
+    `TimesPast could not find a location for:\n\n` +
+    `"${draft.title}"\n\n` +
+    `OK: Choose a location on the map.\n\n` +
+    `Cancel: Use the nearest suitable Pin in this Group, ` +
+    `or 0°, 0° if no Group location exists.`
+  );
+
+  return {
+    action: placeManually ? 'manual' : 'fallback',
+  };
 }
 
 export function useMapHandlers({
@@ -84,6 +145,8 @@ export function useMapHandlers({
   setActiveLayers,
   setTimeRange,
   setSearchQuery,
+  pickingLocation,
+  pendingLocationPin,
   setPickingLocation,
   setPendingLocationPin,
   setIsSearching,
@@ -162,10 +225,11 @@ export function useMapHandlers({
    const handleAddPin = useCallback((pin) => {
     // Construct the record using the canonical data model.
     const newPin = createPinRecord({
-      ...pin,
-      source: 'User',
-      id: `manual_${Date.now()}`,
-    });
+  ...pin,
+  source: 'User',
+  location_status: 'user_placed',
+  id: createPinId('manual'),
+});
 
     // Refuse invalid records rather than allowing inconsistent data
     // into application state.
@@ -186,23 +250,47 @@ export function useMapHandlers({
   // ── Groups ────────────────────────────────────────────────────────────────
 
   const handleCreateGroup = useCallback(() => {
-    const name = window.prompt('Group name:', 'My Group');
-    if (!name?.trim()) return;
-    const id    = `group_${Date.now()}`;
-    const color = nextGroupColor();
-    setGroups(prev => [...prev, { id, name: name.trim(), color }]);
-    con?.log(`[map] group created: "${name.trim()}"`);
-  }, [setGroups, con]);
+  const name = window.prompt('Group name:', 'My Group');
 
-  const handleRenameGroup = useCallback((groupId, newName) => {
-    setGroups(prev => prev.map(g =>
-      g.id === groupId
-        ? { ...g, name: newName }
-        : g
-    ));
+  if (!name?.trim()) return;
 
-    con?.log(`[map] group ${groupId} renamed to "${newName}"`);
-  }, [setGroups, con]);
+  try {
+    const group = createGroup(name.trim(), {
+      groups,
+      idPrefix: 'group',
+    });
+
+    setGroups(prev => addGroupIfMissing(prev, group));
+
+    con?.log(`[map] group created: "${group.name}"`);
+
+  } catch (err) {
+    con?.error(`[map] could not create Group: ${err.message}`);
+  }
+}, [groups, setGroups, con]);
+
+    const handleRenameGroup = useCallback((groupId, newName) => {
+    try {
+      const updatedGroups = renameGroup(
+        groups,
+        groupId,
+        newName
+      );
+
+      setGroups(updatedGroups);
+
+      const renamedGroup = updatedGroups.find(
+        group => group.id === groupId
+      );
+
+      con?.log(
+        `[map] group ${groupId} renamed to "${renamedGroup.name}"`
+      );
+
+    } catch (err) {
+      con?.error(`[map] could not rename Group: ${err.message}`);
+    }
+  }, [groups, setGroups, con]);
 
   // ── Navigation ────────────────────────────────────────────────────────────
 
@@ -266,37 +354,58 @@ const handleImportData = useCallback(async () => {
   try {
     const data = await readJsonFile();
 
-    if (data.events?.length) {
+    const hasEvents = Array.isArray(data.events);
+    const hasNotes = Array.isArray(data.notes);
+    const hasGroups = Array.isArray(data.groups);
+
+    // Restore the supplied collections.
+    // Explicitly supplied empty arrays are meaningful and should be preserved.
+    if (hasEvents) {
       setEvents(data.events);
-
-      if (data.notes?.length) {
-  setNotes(data.notes);
-}
-
-      // Reconstruct groups from the imported events
-      const groupMap = {};
-      data.events.forEach(e => {
-        if (e.search_group && !groupMap[e.search_group]) {
-          groupMap[e.search_group] = {
-            id:    e.search_group,
-            name:  e.search_query  || e.search_group,
-            color: e.search_color  || '#888888',
-          };
-        }
-      });
-      if (Object.keys(groupMap).length > 0) {
-        setGroups(Object.values(groupMap));
-      }
     }
 
-    if (data.session?.activeLayers) setActiveLayers(data.session.activeLayers);
-    if (data.session?.timeRange)    setTimeRange(data.session.timeRange);
+    if (hasNotes) {
+      setNotes(data.notes);
+    }
 
-    con?.success(`[session] imported ${data.events?.length || 0} pin(s)`);
+    // Restore canonical Groups, then reconstruct any missing Groups
+    // referenced by legacy Pins.
+    if (hasGroups || hasEvents) {
+      const importedGroups = hasGroups ? data.groups : [];
+      const importedEvents = hasEvents ? data.events : [];
+
+      const reconciledGroups = reconcileGroupsWithPins(
+        importedGroups,
+        importedEvents
+      );
+
+      setGroups(reconciledGroups);
+    }
+
+    if (data.session?.activeLayers) {
+      setActiveLayers(data.session.activeLayers);
+    }
+
+    if (data.session?.timeRange) {
+      setTimeRange(data.session.timeRange);
+    }
+
+    con?.success(
+      `[session] imported ${data.events?.length || 0} pin(s) and ` +
+      `${hasGroups ? data.groups.length : 'reconstructed'} Group(s)`
+    );
+
   } catch (err) {
     con?.error(`[session] import failed: ${err.message}`);
   }
-}, [setEvents, setNotes, setGroups, setActiveLayers, setTimeRange, con]);
+}, [
+  setEvents,
+  setNotes,
+  setGroups,
+  setActiveLayers,
+  setTimeRange,
+  con,
+]);
 
 
   const handleClearSession = useCallback(() => {
@@ -317,31 +426,150 @@ const handleImportData = useCallback(async () => {
 
 
 
-  // ── CSV import ────────────────────────────────────────────────────────────
+   // ── CSV Pin import ─────────────────────────────────────────────────────────
 
-  const handleImportEvents = useCallback((rows, fileName) => {
-  const fallbackGroupId = `csv_${Date.now()}`;
-  const fallbackColor   = nextGroupColor();
-  const fallbackName    = fileName || 'CSV Import';
+  const handleImportEvents = useCallback((
+    pinRows,
+    fileName,
+    suppliedGroups = []
+  ) => {
+    try {
+      if (!Array.isArray(pinRows)) {
+        throw new TypeError('Imported CSV Pin rows must be an array.');
+      }
 
-  const { events: toCreate, groups: newGroups } = csvRowsToEvents(rows, {
-    fallbackGroupId,
-    fallbackColor,
-    fallbackName,
-  });
+      if (!Array.isArray(suppliedGroups)) {
+        throw new TypeError('Imported CSV Groups must be an array.');
+      }
 
-  if (Object.keys(newGroups).length > 0) {
-    setGroups(prev => {
-      const existing = new Set(prev.map(g => g.id));
-      return [...prev, ...Object.values(newGroups).filter(g => !existing.has(g.id))];
-    });
-  }
+      const conversion = csvRowsToPinDrafts(
+        pinRows,
+        { groups: suppliedGroups }
+      );
 
-  if (toCreate.length > 0) {
-    setEvents(prev => [...prev, ...toCreate]);
-    con?.success(`[import] ${toCreate.length} event(s) from "${fallbackName}" across ${Object.keys(newGroups).length} group(s)`);
-  }
-}, [setEvents, setGroups, con]);
+      // Group drafts by their actual Group and original search query.
+      // Each batch therefore receives the correct canonical metadata.
+      const buckets = new Map();
+
+      for (const draft of conversion.drafts) {
+        const groupId = draft.group_id ?? null;
+        const sourceQuery = draft.source_query ?? null;
+        const key = JSON.stringify([groupId, sourceQuery]);
+
+        if (!buckets.has(key)) {
+          buckets.set(key, {
+            groupId,
+            sourceQuery,
+            drafts: [],
+          });
+        }
+
+        buckets.get(key).drafts.push(draft);
+      }
+
+      const importedPins = [];
+      const idMap = Object.create(null);
+
+      for (const bucket of buckets.values()) {
+        let draftsToPrepare = bucket.drafts;
+
+        // An ungrouped Pin must not inherit a location from another
+        // ungrouped Pin. There is no Group relationship to follow.
+        // Resolve missing locations at the origin instead.
+        if (bucket.groupId == null) {
+          draftsToPrepare = bucket.drafts.map(draft =>
+            hasValidCoordinatePair(draft.latitude, draft.longitude)
+              ? draft
+              : {
+                  ...draft,
+                  latitude: 0,
+                  longitude: 0,
+                  location_status: 'origin_fallback',
+                }
+          );
+        }
+
+        const preparation = preparePinDrafts(
+          draftsToPrepare,
+          {
+            existingPins: [...events, ...importedPins],
+            groupId: bucket.groupId,
+            sourceQuery: bucket.sourceQuery,
+            idPrefix: 'csv',
+            chooseUnresolvedLocation: () => ({
+              action: 'fallback',
+            }),
+          }
+        );
+
+        for (const pin of preparation.pins) {
+          const {
+            __csv_source_id: sourceId,
+            ...canonicalPin
+          } = pin;
+
+          if (sourceId) {
+            idMap[sourceId] = canonicalPin.id;
+          }
+
+          importedPins.push(canonicalPin);
+        }
+
+        for (const resolution of preparation.resolutions) {
+          if (resolution.location_status === 'group_fallback') {
+            con?.log(
+              `[import] "${resolution.title}" inherited a location from Pin ${resolution.fallbackPinId}`
+            );
+          } else if (
+            resolution.location_status === 'origin_fallback'
+          ) {
+            con?.warn(
+              `[import] "${resolution.title}" had no known Group location and was placed at 0°, 0°`
+            );
+          }
+        }
+      }
+
+      // Add the supplied Group records without overwriting existing
+      // Groups with the same ID. Empty Groups are retained as well.
+      setGroups(prev =>
+        suppliedGroups.reduce(
+          (collection, group) => addGroupIfMissing(collection, group),
+          prev
+        )
+      );
+
+      if (importedPins.length > 0) {
+        setEvents(prev => [...prev, ...importedPins]);
+      }
+
+      const newGroupCount = suppliedGroups.filter(group =>
+        !groups.some(existing => existing.id === group.id)
+      ).length;
+
+      con?.success(
+        `[import] imported ${importedPins.length} Pin(s) and ` +
+        `${newGroupCount} Group(s) from "${fileName || 'CSV file'}"`
+      );
+
+      return {
+        importedPins,
+        idMap,
+        failed: false,
+      };
+
+    } catch (err) {
+      con?.error(`[import] CSV import failed: ${err.message}`);
+      con?.error(err.stack || '');
+
+      return {
+        importedPins: [],
+        idMap: {},
+        failed: true,
+      };
+    }
+  }, [events, groups, setEvents, setGroups, con]);
+
 
   // ── Layout switch ─────────────────────────────────────────────────────────
 
@@ -353,47 +581,157 @@ const handleImportData = useCallback(async () => {
 
   // ── Wikidata 'people' searches ─────────────────────────────────────────────────────
 
-  const handleSparqlSearch = useCallback(async (searchTerm) => {
-  if (!searchTerm.trim()) return;
-  setIsSearching(true);
-  con?.log(`[sparql] people search: "${searchTerm}"`);
+    // ── People timeline application adapter ────────────────────────────────────
+  //
+  // Wikidata discovery and interpretation now live in wikidataUtils.
+  // This handler only coordinates Groups, location resolution and state.
 
-  try {
-    // Step 1 — resolve search term to QID
-    const searchUrl = `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(searchTerm)}&language=en&limit=1&format=json&origin=*`;
-    const searchResponse = await fetch(searchUrl);
-    if (!searchResponse.ok) throw new Error(`Wikidata search error: ${searchResponse.statusText}`);
-    const searchData = await searchResponse.json();
-    const qid = searchData.search?.[0]?.id;
-    if (!qid) { con?.warn(`Could not find "${searchTerm}" on Wikidata`); setIsSearching(false); return; }
+  const handleSparqlSearch = useCallback(async (
+    qid,
+    entityLabel,
+    searchTerm,
+    groupOptions = {}
+  ) => {
+    if (!qid) return;
 
-        // Step 2 — build raw pins via pure library function
-    const { pins, personName, wikipediaUrl } = await buildPeopleSearchPins(qid, searchTerm, { con });
-    if (!pins.length) { con?.warn(`[sparql] no relevant events found for "${searchTerm}"`); setIsSearching(false); return; }
+    if (pendingLocationPin?.type === 'pin-location-queue') {
+      con?.warn(
+        '[people] finish the current location queue before starting another search'
+      );
+      return;
+    }
 
-    // Step 2b — enrich with life-event pins (positions, employers, education, residences)
-    const birthPin  = pins.find(p => p.title.includes('Birth'));
-    const birthYear = birthPin?.year || null;
-    const eventPins = await fetchPersonEventPins(qid, personName, birthYear, wikipediaUrl, { con });
-    const allPins   = [...pins, ...eventPins];
+    const originalQuery = String(
+      searchTerm || entityLabel || ''
+    ).trim();
 
-    // Step 3 — assign group and IDs, commit to state
-    const { groupId, groupColor } = resolveGroupForSearch(searchTerm.trim(), groups);
-    const withIds = allPins.map((e, i) => ({
-      ...e,
-      id:           `sparql_${groupId}_${i}`,
-      search_group: groupId,
-      search_color: groupColor,
-      search_query: searchTerm.trim(),
-    }));
-    setEvents(prev => [...prev, ...withIds]);
-    setGroups(prev => prev.find(g => g.id === groupId) ? prev : [...prev, { id: groupId, name: personName, color: groupColor }]);
-    con?.success(`[sparql] added ${withIds.length} pin(s) for "${personName}"`);
-  } catch (err) {
-    con?.error(`[sparql] error: ${err.message}`);
+    setIsSearching(true);
+
+    try {
+      const result = await buildPeopleTimelinePins(
+        qid,
+        entityLabel || originalQuery,
+        {
+          searchTerm: originalQuery,
+          con,
+        }
+      );
+
+      if (!result.pins.length) {
+        con?.warn(
+          `[people] no dated timeline information found for "${entityLabel}"`
+        );
+        return;
+      }
+
+      const personName = result.personName || entityLabel;
+
+      // Resolve the application Group.
+      const { groupId, groupColor } = resolveGroupForSearch(
+  personName,
+  groups,
+  groupOptions
+);
+
+      const preparation = preparePinDrafts(
+  result.pins,
+  {
+    existingPins: events,
+    groupId,
+    sourceQuery: originalQuery,
+    idPrefix: 'people',
+
+    chooseUnresolvedLocation: (draft) => {
+      const placeManually = window.confirm(
+        `TimesPast could not find a location for:\n\n` +
+        `"${draft.title}"\n\n` +
+        `OK: Choose a location on the map.\n\n` +
+        `Cancel: Use the nearest suitable Pin in this Group, ` +
+        `or 0°, 0° if no Group location exists.`
+      );
+
+      return {
+        action: placeManually ? 'manual' : 'fallback',
+      };
+    },
   }
-  setIsSearching(false);
-}, [setEvents, setGroups, setIsSearching, groups, con]);
+);
+
+const committedPins = preparation.pins;
+
+const manualLocationQueue = preparation.pendingDrafts.map(draft => ({
+  draft,
+  groupId,
+  sourceQuery: originalQuery,
+  idPrefix: 'people',
+}));
+
+for (const resolution of preparation.resolutions) {
+  if (resolution.location_status === 'origin_fallback') {
+    con?.warn(
+      `[people] "${resolution.title}" placed at 0°, 0° because no Group location was available`
+    );
+  } else if (resolution.location_status === 'group_fallback') {
+    con?.log(
+      `[people] "${resolution.title}" inherited the location of Pin ${resolution.fallbackPinId}`
+    );
+  }
+}
+
+if (committedPins.length > 0) {
+  setEvents(prev => [...prev, ...committedPins]);
+}
+
+      // Register the Group once.
+      setGroups(prev =>
+        prev.some(group => group.id === groupId)
+          ? prev
+          : [...prev, {
+              id: groupId,
+              name: personName,
+              color: groupColor,
+            }]
+      );
+
+      // Start sequential manual location selection, if necessary.
+      if (manualLocationQueue.length > 0) {
+        setPendingLocationPin({
+          type: 'pin-location-queue',
+          queue: manualLocationQueue,
+        });
+
+        setPickingLocation({
+          active: true,
+          lat: null,
+          lng: null,
+        });
+
+        con?.log(
+          `[people] ${manualLocationQueue.length} Pin(s) awaiting manual locations`
+        );
+      }
+
+      con?.success(
+        `[people] prepared ${committedPins.length + manualLocationQueue.length} ` +
+        `Pin(s) for "${personName}"`
+      );
+
+    } catch (err) {
+      con?.error(`[people] timeline search failed: ${err.message}`);
+    } finally {
+      setIsSearching(false);
+    }
+  }, [
+    events,
+    groups,
+    pendingLocationPin,
+    setEvents,
+    setGroups,
+    setIsSearching,
+    setPendingLocationPin,
+    setPickingLocation,
+    con,
+  ]);
 
   const handleCustomQuery = useCallback(async (qid, entityLabel, activeCategories, selectedPids) => {
     setIsSearching(true);
@@ -502,42 +840,169 @@ if (imageUrl) {
     setIsSearching(false);
   }, [setEvents, setGroups, setIsSearching, con]);
 
-  const handleEventSearch = useCallback(async (qid, label) => {
-  if (!qid) return;
-  setIsSearching(true);
-  con?.log(`[events] searching: ${label} (${qid})`);
+   const handleEventSearch = useCallback(async (
+    qid,
+    label,
+    searchTerm,
+    groupOptions = {}
+  ) => {
+    if (!qid) return;
 
-  try {
-    const eventData = await fetchEventData(qid, { con });
-    if (!eventData) {
-      con?.warn(`[events] no data returned for "${label}"`);
-      setIsSearching(false);
+    // Do not start another search while Pins are awaiting manual placement.
+    if (pendingLocationPin?.type === 'pin-location-queue') {
+      con?.warn(
+        '[events] finish the current location queue before starting another search'
+      );
       return;
     }
 
-    const { groupId, groupColor } = resolveGroupForSearch(label, groups);
-    const wikipediaUrl = await resolveWikipediaUrl(qid, { con });
+    const originalQuery = String(
+      searchTerm || label || ''
+    ).trim();
 
-    const newPins = buildEventPins(eventData, label, groupId, groupColor, wikipediaUrl);
+    setIsSearching(true);
+    con?.log(`[events] searching: ${label} (${qid})`);
 
-    if (newPins.length > 0) {
-      setEvents(prev => [...prev, ...newPins]);
-      setGroups(prev =>
-        prev.find(g => g.id === groupId)
-          ? prev
-          : [...prev, { id: groupId, name: label, color: groupColor }]
+    try {
+      // Retrieve the event's dates and geographical information.
+      const eventData = await fetchEventData(qid, { con });
+
+      if (!eventData) {
+        con?.warn(`[events] no data returned for "${label}"`);
+        return;
+      }
+
+      const wikipediaUrl = await resolveWikipediaUrl(qid, { con });
+
+      // Construct clean Pin drafts. Group assignment, IDs and location
+      // resolution are handled separately.
+      const drafts = buildEventPinDrafts(
+        eventData,
+        label,
+        wikipediaUrl
       );
-      con?.success(`[events] added ${newPins.length} pin(s) for "${label}"`);
-    } else {
-      con?.warn(`[events] no temporal data found for "${label}" — try Custom Query for more options`);
-    }
-  } catch (err) {
-    con?.error(`[events] search failed: ${err.message}`);
-    con?.error(err.stack || '');
-  }
 
-  setIsSearching(false);
-}, [setEvents, setGroups, setIsSearching, groups, con]);
+      if (!drafts.length) {
+        con?.warn(
+          `[events] no temporal data found for "${label}" — try Custom Query for more options`
+        );
+        return;
+      }
+
+      // Resolve the application Group.
+      const { groupId, groupColor } = resolveGroupForSearch(
+        label,
+        groups,
+        groupOptions
+      );
+
+      // Prepare canonical Pins and identify those requiring manual placement.
+      const preparation = preparePinDrafts(
+        drafts,
+        {
+          existingPins: events,
+          groupId,
+          sourceQuery: originalQuery,
+          idPrefix: 'events',
+
+          chooseUnresolvedLocation: (draft) => {
+            const placeManually = window.confirm(
+              `TimesPast could not find a location for:\n\n` +
+              `"${draft.title}"\n\n` +
+              `OK: Choose a location on the map.\n\n` +
+              `Cancel: Use the nearest suitable Pin in this Group, ` +
+              `or 0°, 0° if no Group location exists.`
+            );
+
+            return {
+              action: placeManually ? 'manual' : 'fallback',
+            };
+          },
+        }
+      );
+
+      const committedPins = preparation.pins;
+
+      const manualLocationQueue = preparation.pendingDrafts.map(draft => ({
+        draft,
+        groupId,
+        sourceQuery: originalQuery,
+        idPrefix: 'events',
+      }));
+
+      // Commit immediately resolved Pins.
+      if (committedPins.length > 0) {
+        setEvents(prev => [...prev, ...committedPins]);
+      }
+
+      // Register the Group once.
+      setGroups(prev =>
+        prev.some(group => group.id === groupId)
+          ? prev
+          : [...prev, {
+              id: groupId,
+              name: label,
+              color: groupColor,
+            }]
+      );
+
+      // Report automatic location resolutions.
+      for (const resolution of preparation.resolutions) {
+        if (resolution.location_status === 'origin_fallback') {
+          con?.warn(
+            `[events] "${resolution.title}" placed at 0°, 0° because no Group location was available`
+          );
+        } else if (resolution.location_status === 'group_fallback') {
+          con?.log(
+            `[events] "${resolution.title}" inherited the location of Pin ${resolution.fallbackPinId}`
+          );
+        }
+      }
+
+      // Start sequential manual location selection, if necessary.
+      if (manualLocationQueue.length > 0) {
+        setPendingLocationPin({
+          type: 'pin-location-queue',
+          queue: manualLocationQueue,
+        });
+
+        setPickingLocation({
+          active: true,
+          lat: null,
+          lng: null,
+        });
+
+        con?.log(
+          `[events] ${manualLocationQueue.length} Pin(s) awaiting manual locations`
+        );
+      }
+
+      con?.success(
+        `[events] prepared ${
+          committedPins.length + manualLocationQueue.length
+        } Pin(s) for "${label}"`
+      );
+
+    } catch (err) {
+      con?.error(`[events] search failed: ${err.message}`);
+      con?.error(err.stack || '');
+    } finally {
+      setIsSearching(false);
+    }
+
+  }, [
+    events,
+    groups,
+    pendingLocationPin,
+    setEvents,
+    setGroups,
+    setIsSearching,
+    setPendingLocationPin,
+    setPickingLocation,
+    con,
+  ]);
+
+
 
   // ── Notes ─────────────────────────────────────────────────────────────────
 
@@ -567,26 +1032,38 @@ const handleSaveNote = useCallback((noteData) => {
   con?.success(`[note] saved: "${note.title}"${parentPin ? ` → attached to "${parentPin.title}"` : ''}`);
 }, [events, setNotes, con]);
 
-const handleImportNotes = useCallback((importedNotes, freshEvents = []) => {
+const handleImportNotes = useCallback((
+  importedNotes,
+  freshEvents = []
+) => {
   const allEventSources = [...events, ...freshEvents];
+
   const resolved = importedNotes.map(note => {
     const parentPin = note.parent_pin_id
       ? allEventSources.find(e => e.id === note.parent_pin_id)
       : null;
-    const groupPin = !parentPin && note.search_group
+
+    const noteGroupId = note.group_id ?? note.search_group;
+
+    const groupPin = !parentPin && noteGroupId
       ? allEventSources.find(e =>
-          e.search_group === note.search_group &&
-          (e.latitude !== 0 || e.longitude !== 0)
+          getPinGroupId(e) === noteGroupId &&
+          hasValidCoordinatePair(e.latitude, e.longitude) &&
+          e.location_status !== 'origin_fallback'
         )
       : null;
-    const loc = parentPin || groupPin;
+
+    const locationSource = parentPin || groupPin;
+
     return {
       ...note,
-      latitude:  loc?.latitude  ?? 0,
-      longitude: loc?.longitude ?? 0,
+      latitude: locationSource?.latitude ?? 0,
+      longitude: locationSource?.longitude ?? 0,
     };
   });
+
   setNotes(prev => [...prev, ...resolved]);
+
   con?.success(`[note] imported ${resolved.length} note(s)`);
 }, [events, setNotes, con]);
 
@@ -662,38 +1139,115 @@ const handlePinNote = useCallback((noteId, pinId) => {
     setIsSearching(false);
   }, [setIsSearching, setProfileData, con]);
 
-   // ── People profile ────────────────────────────────────────────────────────
+
+
+    // ── People profile application adapter ────────────────────────────────────
 
   const handlePersonProfile = useCallback(async (qid, label) => {
     if (!qid) return;
+
     setIsSearching(true);
     con?.log(`[people] profiling: ${label} (${qid})`);
-    try {
-      const [profileResult, wikipediaUrl] = await Promise.all([
-        fetchEntityProfile(qid, PERSON_PROFILE_PROPS, { con }),
-        resolveWikipediaUrl(qid, { con }),
-      ]);
 
-      if (!profileResult.properties.length) {
+    try {
+      const profile = await fetchPeopleProfile(qid, label, { con });
+
+      if (!profile.properties.length) {
         con?.warn(`[people] no profile data found for "${label}"`);
-        setIsSearching(false);
         return;
       }
 
-      setProfileData({
-        qid,
-        label,
-        entityType: 'person',
-        properties: profileResult.properties,
-        wikipediaUrl,
-      });
-      con?.success(`[people] profile loaded for "${label}" (${profileResult.properties.length} properties)`);
+      setProfileData(profile);
+
+      con?.success(
+        `[people] profile loaded for "${label}" (${profile.properties.length} properties)`
+      );
+
     } catch (err) {
       con?.error(`[people] profile failed: ${err.message}`);
+    } finally {
+      setIsSearching(false);
     }
-    setIsSearching(false);
   }, [setIsSearching, setProfileData, con]);
 
+
+    // ── Complete one queued location selection ─────────────────────────────────
+
+  const handleCompletePendingLocation = useCallback((location) => {
+    if (pendingLocationPin?.type !== 'pin-location-queue') {
+      return;
+    }
+
+    const [current, ...remaining] = pendingLocationPin.queue;
+
+    if (!current) {
+      setPendingLocationPin(null);
+      return;
+    }
+
+    const latitude = Number(location?.lat);
+    const longitude = Number(location?.lng);
+
+    if (!hasValidCoordinatePair(latitude, longitude)) {
+      con?.warn('[pin-location] invalid location selected; please try again');
+      return;
+    }
+
+    try {
+      const [pin] = finalisePinDrafts([
+        {
+          ...current.draft,
+          latitude,
+          longitude,
+          location_status: 'user_placed',
+        },
+      ], {
+        groupId: current.groupId,
+        sourceQuery: current.sourceQuery,
+        idPrefix: current.idPrefix,
+        defaultLocationStatus: 'user_placed',
+      });
+
+      setEvents(prev => [...prev, pin]);
+
+      if (remaining.length > 0) {
+        setPendingLocationPin({
+          ...pendingLocationPin,
+          queue: remaining,
+        });
+
+        setPickingLocation({
+          active: true,
+          lat: null,
+          lng: null,
+        });
+
+        con?.log(
+          `[pin-location] placed "${pin.title}" — ${remaining.length} location(s) remaining`
+        );
+
+      } else {
+        setPendingLocationPin(null);
+
+        setPickingLocation({
+          active: false,
+          lat: null,
+          lng: null,
+        });
+
+        con?.success('[pin-location] all pending locations resolved');
+      }
+
+    } catch (err) {
+      con?.error(`[pin-location] could not finalise selected location: ${err.message}`);
+    }
+  }, [
+    pendingLocationPin,
+    setEvents,
+    setPendingLocationPin,
+    setPickingLocation,
+    con,
+  ]);
 
     // ── Living entities — individual animal search ────────────────────────────
 
@@ -1494,5 +2048,6 @@ const handlePinNote = useCallback((noteId, pinId) => {
     handleWeatherTrackSetup,
     handleWeatherTrackRemove,
     handleWeatherLocationHistory,
+    handleCompletePendingLocation,
   };
 }

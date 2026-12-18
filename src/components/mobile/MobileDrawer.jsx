@@ -44,6 +44,7 @@ export default function MobileDrawer({
   selectedTileId,
   onTileChange,
   // Search handlers
+  onPersonProfile,
   onSparqlSearch,
   onCustomQuery,
   onEventSearch,
@@ -60,6 +61,8 @@ export default function MobileDrawer({
   onToggleConsole,
   onToggleSession,
   onToggleAbout,
+  sessionControlHandlers,
+
 }) {
   return (
     <AnimatePresence>
@@ -108,9 +111,11 @@ export default function MobileDrawer({
             {activeLayers.includes('people') && (
               <DrawerSection title="People Search">
                 <PeopleSearch
-                  onSearch={onSparqlSearch}
-                  isSearching={isSearching}
-                />
+  onSearch={onSparqlSearch}
+  onProfile={onPersonProfile}
+  isSearching={isSearching}
+  onClose={onClose}
+/>
               </DrawerSection>
             )}
 
@@ -186,12 +191,13 @@ export default function MobileDrawer({
 
              {/* sesson controls */}
             {activeLayers.includes('session') && (
-              <DrawerSection title="Session">
-                <SessionPanel
-
-                />
-              </DrawerSection>
-            )}
+  <DrawerSection title="Session">
+    <SessionPanel
+      {...sessionControlHandlers}
+      onClose={onClose}
+    />
+  </DrawerSection>
+)}
 
             {/* map options */}
               {activeLayers.includes('mapOptions') && (

@@ -37,17 +37,19 @@ const SHEETS = { NONE: null, TIMELINE: 'timeline', ADD_PIN: 'addpin', EVENT: 'ev
 
 export default function MobileLayout({
   // All state and handlers from Map.jsx passed as props
- filteredEvents, events, notes, hiddenEventIds, lockedEventIds,
+  sessionControlHandlers,
+  filteredEvents, events, notes, hiddenEventIds, lockedEventIds,
   selectedEvent, setSelectedEvent,
   comparisonEvents, addToComparison, removeFromComparison, setComparisonEvents,
-  timeRange, setTimeRange,
+  timeRange, setTimeRange, runCommand,
   activeLayers, setActiveLayers,
   isSearching,
   pickingLocation, setPickingLocation,
   groups, setGroups,
   hoveredEventId, setHoveredEventId,
   markerRefs,
-  handleSparqlSearch, handleCustomQuery, handleEventSearch,
+  handleSparqlSearch, handlePersonProfile, handleCustomQuery, handleEventSearch,
+  pendingLocationPin,
   handleOrgSearch,
   handleLivingEntitySearch, handleSpeciesRange,
   handlePhenomenaSearch, handlePhenomenaSpread,
@@ -182,6 +184,16 @@ export default function MobileLayout({
         })}
       </MapContainer>
 
+      {pickingLocation.active &&
+  pendingLocationPin?.type === 'pin-location-queue' && (
+    <div className="absolute top-16 left-1/2 -translate-x-1/2 z-[750]
+      bg-blue-600 text-white text-xs font-medium px-4 py-2
+      rounded-full shadow-lg text-center max-w-[90%]">
+      🎯 Place "{pendingLocationPin.queue[0]?.draft.title}"
+      ({pendingLocationPin.queue.length} remaining)
+    </div>
+)}
+
       {/* ── Floating controls ── */}
 
       {/* Top-left: hamburger menu */}
@@ -250,6 +262,8 @@ export default function MobileLayout({
         onToggleConsole={toggleConsole}
         onToggleAbout={toggleAbout}
         onToggleSession={toggleSession}
+        sessionControlHandlers={sessionControlHandlers}
+        onPersonProfile={handlePersonProfile}
       />
 
       {/* ── Timeline sheet ── */}
@@ -353,7 +367,10 @@ onToggleAddPinForm={() =>
   title="TimesPast Console"
   heightPct={0.55}
 >
-  <ConsolePanel />
+  <ConsolePanel
+  runCommand={runCommand}
+  onClose={() => toggleLayer('console')}
+/>
 </MobileTopSheet>
       )}
 

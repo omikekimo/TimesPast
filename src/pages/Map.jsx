@@ -149,7 +149,7 @@ function MapPageInner() {
 
     const handlers = useMapHandlers({
   events, filteredEvents, notes, groups, activeLayers, timeRange, comparisonEvents,
-  lockedEventIds, markerRefs, polygons,
+  lockedEventIds, markerRefs, polygons, pendingLocationPin,
   setEvents, setNotes, setGroups, setComparisonEvents,
   setHiddenEventIds, setLockedEventIds,
   setSelectedEvent, setActiveLayers,
@@ -164,21 +164,47 @@ function MapPageInner() {
 });
 
       // ── Pending location pin: placed once the user clicks the map ────────────
+        // ── Pending location selection ─────────────────────────────────────────
   useEffect(() => {
     if (!pendingLocationPin) return;
+
+    // Canonical Pin location queue.
+    if (pendingLocationPin.type === 'pin-location-queue') {
+      if (pickingLocation.active || pickingLocation.lat == null || pickingLocation.lng == null) {
+        return;
+      }
+
+      handlers.handleCompletePendingLocation(pickingLocation);
+      return;
+    }
+
+    // Legacy Artificial Agent pending-location workflow.
     if (pickingLocation.active || pickingLocation.lat == null) return;
+
     const { pins, groupId, groupColor, agentName } = pendingLocationPin;
+
     const locatedPins = pins.map(p => ({
       ...p,
-      latitude:  pickingLocation.lat,
+      latitude: pickingLocation.lat,
       longitude: pickingLocation.lng,
     }));
+
     setEvents(prev => [...prev, ...locatedPins]);
+
     setGroups(prev => prev.find(g => g.id === groupId)
       ? prev
-      : [...prev, { id: groupId, name: agentName, color: groupColor }]);
+      : [...prev, { id: groupId, name: agentName, color: groupColor }]
+    );
+
     setPendingLocationPin(null);
-  }, [pickingLocation, pendingLocationPin, setEvents, setGroups]);
+
+  }, [
+    pickingLocation,
+    pendingLocationPin,
+    setEvents,
+    setGroups,
+    handlers.handleCompletePendingLocation,
+  ]);
 
 
       // ── appState snapshot (used by command runner) ────────────────────────────
@@ -293,7 +319,8 @@ function MapPageInner() {
 
   // ── All shared props for both layouts ─────────────────────────────────────
   const sharedProps = {
-    filteredEvents, events, notes, hiddenEventIds, lockedEventIds,
+    sessionControlHandlers,
+    filteredEvents, events, notes, hiddenEventIds, lockedEventIds,runCommand,
     selectedEvent, setSelectedEvent,
     comparisonEvents,
     addToComparison: handlers.addToComparison,
@@ -334,6 +361,8 @@ function MapPageInner() {
     onAddPin: handlers.handleAddPin,
     onImportEvents: handlers.handleImportEvents,
     onImportNotes: handlers.handleImportNotes,
+    handlePersonProfile: handlers.handlePersonProfile,
+pendingLocationPin,
   };
 
   // ── Mobile layout ──────────────────────────────────────────────────────────
@@ -494,7 +523,9 @@ function MapPageInner() {
         >
           <DataTimelineControls
             timeRange={timeRange} onTimeRangeChange={setTimeRange}
-            eventCount={filteredEvents.length} events={filteredEvents}
+            eventCount={filteredEvents.length}
+            events={filteredEvents}
+            allPins={events}
             hiddenEventIds={hiddenEventIds} lockedEventIds={lockedEventIds}
             onToggleVisible={handlers.handleToggleVisible} onToggleLock={handlers.handleToggleLock}
             onDeleteEvent={handlers.handleDeleteEvent} onHoverEvent={setHoveredEventId}
@@ -511,6 +542,7 @@ function MapPageInner() {
               polygons.length > 0 ||
               Object.values(weatherTrackCache).some(t => !t.loading && t.gridPoints)
             }
+            allNotes={notes}
             notes={notes.filter(note => {
               const parentPin = note.parent_pin_id
                 ? events.find(e => e.id === note.parent_pin_id)
@@ -924,9 +956,11 @@ function MapPageInner() {
         {pickingLocation.active && (
           <div className="absolute top-4 left-1/2 -translate-x-1/2 z-[2000] bg-blue-600 text-white text-sm font-medium px-4 py-2 rounded-full shadow-lg flex items-center gap-2 pointer-events-none">
                         <span>
-              {pendingLocationPin
-                ? `🎯 Click the map to place "${pendingLocationPin.agentName}" on the timeline`
-                : '🎯 Click anywhere on the map to set the pin location'}
+              {pendingLocationPin?.type === 'pin-location-queue'
+  ? `🎯 Click the map to place "${pendingLocationPin.queue[0]?.draft.title}" (${pendingLocationPin.queue.length} remaining)`
+  : pendingLocationPin
+    ? `🎯 Click the map to place "${pendingLocationPin.agentName}" on the timeline`
+    : '🎯 Click anywhere on the map to set the pin location'}
             </span>
           </div>
         )}

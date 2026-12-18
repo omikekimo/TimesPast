@@ -3,6 +3,7 @@
   yearToDatePart,
   parseSparqlDate,
 } from './dateUtils';
+
 // ── TimesPast canonical data model ───────────────────────────────────────────
 //
 // This module defines the authoritative vocabulary and structure used by
@@ -15,8 +16,74 @@
 
 // Increment this when the structure of the canonical persisted data changes.
 // This is independent of the application's package version.
-export const DATA_SCHEMA_VERSION = 1;
+export const DATA_SCHEMA_VERSION = 2;
 
+// ── Canonical Group model ────────────────────────────────────────────────────
+//
+// A Group is an independent timeline structure to which Pins can belong.
+//
+// Canonical structure:
+//
+// {
+//   id:    string,
+//   name:  string,
+//   color: string
+// }
+//
+// Group names and colours are stored once, here, rather than duplicated
+// across individual Pins.
+
+export const DEFAULT_GROUP_COLOUR = '#6b7280';
+
+export function createGroupRecord(input = {}) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new TypeError('A Group must be created from an object.');
+  }
+
+  return {
+    ...input,
+
+    id: typeof input.id === 'string'
+      ? input.id.trim()
+      : input.id ?? null,
+
+    name: typeof input.name === 'string'
+      ? input.name.trim()
+      : '',
+
+    color: input.color == null
+      ? DEFAULT_GROUP_COLOUR
+      : typeof input.color === 'string'
+        ? input.color.trim()
+        : input.color,
+  };
+}
+
+
+// Returns an array of validation errors.
+// An empty array means the Group is structurally valid.
+
+export function validateGroupRecord(group) {
+  const errors = [];
+
+  if (!group || typeof group !== 'object' || Array.isArray(group)) {
+    return ['Group must be an object.'];
+  }
+
+  if (typeof group.id !== 'string' || !group.id.trim()) {
+    errors.push('Group must have a non-empty string ID.');
+  }
+
+  if (typeof group.name !== 'string' || !group.name.trim()) {
+    errors.push('Group must have a non-empty name.');
+  }
+
+  if (typeof group.color !== 'string' || !group.color.trim()) {
+    errors.push('Group must have a non-empty colour value.');
+  }
+
+  return errors;
+}
 
 // ── Pin categories ───────────────────────────────────────────────────────────
 //
@@ -102,6 +169,7 @@ export function resolvePinGroup(pin, groups = []) {
 //   description:  string,
 //   latitude:     number,
 //   longitude:    number,
+//   location_status: one of PIN_LOCATION_STATUSES,
 //   date:         { start: DatePart, end: DatePart | null } | null,
 //   year:         integer timeline value,
 //   source:       string | null,
@@ -116,7 +184,10 @@ export function resolvePinGroup(pin, groups = []) {
 // - year is derived from date.start when available.
 // - Undated legacy Pins may retain a year used as a temporary timeline
 //   position. We will address this legacy behaviour separately.
-// - Latitude and longitude are independent values. Zero is valid.
+// - Committed Pins always have a valid coordinate pair.
+// - Zero is a valid coordinate value.
+// - Unknown coordinates are represented as null/null in Pin drafts.
+// - Location provenance is recorded in location_status.
 // - Group name and colour belong to the Group record, not the Pin.
 // - source_query records the available search provenance. Legacy
 //   search_query values may already have been affected by group renaming.
@@ -129,6 +200,33 @@ export const PIN_SIGNIFICANCE_LEVELS = Object.freeze([
   'regional',
   'national',
   'global',
+]);
+
+// ── Pin location provenance ──────────────────────────────────────────────────
+//
+// Records how a Pin obtained its geographical coordinates.
+//
+// source:
+//   Coordinates supplied by the original data source.
+//
+// user_placed:
+//   Coordinates explicitly selected by the user.
+//
+// group_fallback:
+//   Coordinates inherited from another Pin in the same Group.
+//
+// origin_fallback:
+//   Coordinates assigned as a last resort: 0°, 0°.
+//
+// unknown:
+//   Legacy record whose original location provenance is unavailable.
+
+export const PIN_LOCATION_STATUSES = Object.freeze([
+  'source',
+  'user_placed',
+  'group_fallback',
+  'origin_fallback',
+  'unknown',
 ]);
 
 
@@ -264,6 +362,7 @@ export function createPinRecord(input = {}) {
 
     latitude: input.latitude ?? null,
     longitude: input.longitude ?? null,
+    location_status: input.location_status ?? 'unknown',
 
     date,
     year,
@@ -271,9 +370,13 @@ export function createPinRecord(input = {}) {
     source: input.source ?? null,
     links,
 
-    group_id: input.group_id ?? input.search_group ?? null,
+    group_id: Object.prototype.hasOwnProperty.call(input, 'group_id')
+  ? input.group_id
+  : input.search_group ?? null,
 
-    source_query: input.source_query ?? input.search_query ?? null,
+    source_query: Object.prototype.hasOwnProperty.call(input, 'source_query')
+  ? input.source_query
+  : input.search_query ?? null,
   };
 }
 
@@ -310,20 +413,25 @@ export function validatePinRecord(pin) {
     errors.push(`Invalid Pin significance: ${pin.significance}`);
   }
 
-  if (
-    !Number.isFinite(pin.latitude) ||
-    pin.latitude < -90 ||
-    pin.latitude > 90
-  ) {
-    errors.push('Pin latitude must be a number between -90 and 90.');
+    // Coordinates must be supplied together.
+  // A committed Pin cannot retain an unresolved location.
+
+  if (pin.latitude == null && pin.longitude == null) {
+    errors.push('Pin location must be resolved before it can be committed.');
+  } else if (pin.latitude == null || pin.longitude == null) {
+    errors.push('Pin latitude and longitude must be supplied together.');
+  } else {
+    if (!Number.isFinite(pin.latitude) || pin.latitude < -90 || pin.latitude > 90) {
+      errors.push('Pin latitude must be a number between -90 and 90.');
+    }
+
+    if (!Number.isFinite(pin.longitude) || pin.longitude < -180 || pin.longitude > 180) {
+      errors.push('Pin longitude must be a number between -180 and 180.');
+    }
   }
 
-  if (
-    !Number.isFinite(pin.longitude) ||
-    pin.longitude < -180 ||
-    pin.longitude > 180
-  ) {
-    errors.push('Pin longitude must be a number between -180 and 180.');
+  if (!PIN_LOCATION_STATUSES.includes(pin.location_status)) {
+    errors.push(`Invalid Pin location status: ${pin.location_status}`);
   }
 
   if (!Number.isInteger(pin.year)) {

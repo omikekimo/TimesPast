@@ -40,9 +40,71 @@ export default {
 
     switch (flag) {
 
-      case '-p': {
-        con.log(`Searching people for "${term}"…`);
-        await handlers.handleSparqlSearch(term);
+            case '-p': {
+        con.log(`Resolving "${term}"…`);
+
+        const candidates = await resolveTextToEntities(term, {
+          limit: 30,
+          con,
+        });
+
+        if (!candidates.length) {
+          con.warn(`No people found for "${term}"`);
+          break;
+        }
+
+        if (candidates.length === 1) {
+          const chosen = candidates[0];
+
+          con.log(`Found: ${chosen.label} (${chosen.qid})`);
+
+          await handlers.handleSparqlSearch(
+            chosen.qid,
+            chosen.label,
+            term
+          );
+
+          break;
+        }
+
+        con.log(`${candidates.length} matches for "${term}":`);
+
+        candidates.forEach((candidate, index) => {
+          con.log(
+            `  ${index + 1}. ${candidate.label}` +
+            `${candidate.description ? ` — ${candidate.description}` : ''}` +
+            ` (${candidate.qid})`
+          );
+        });
+
+        // Never silently choose the first result when several match.
+        if (!ask) {
+          con.warn(
+            'Multiple candidates found. An explicit selection is required.'
+          );
+          break;
+        }
+
+        const answer = await ask(`Pick 1–${candidates.length}:`);
+        const choice = parseInt(answer, 10);
+
+        if (
+          !Number.isInteger(choice) ||
+          choice < 1 ||
+          choice > candidates.length
+        ) {
+          con.error('Invalid selection. No Pins were created.');
+          break;
+        }
+
+        const chosen = candidates[choice - 1];
+
+        await handlers.handleSparqlSearch(
+          chosen.qid,
+          chosen.label,
+          term
+        );
+
         break;
       }
 
