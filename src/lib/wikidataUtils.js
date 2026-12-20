@@ -15,6 +15,8 @@
 const WIKIDATA_API      = 'https://www.wikidata.org/w/api.php';
 const WIKIDATA_SPARQL   = 'https://query.wikidata.org/sparql';
 
+import { parseSparqlDate, datePartToYear } from './dateUtils.js';
+
 // ── Entity display-name resolution ──────────────────────────────────────────
 //
 // A Wikidata identifier is not a human-readable name.
@@ -445,44 +447,70 @@ export async function resolveBinding(binding, labelBinding, { con } = {}) {
   }
 }
 
-// ── 9. Resolved result → map pin ─────────────────────────────────────────────
-// Takes the output of resolveBinding and builds a pin object ready for setEvents.
-// Returns null if the result can't be meaningfully placed (no coords, no date).
-import { parseSparqlDate, datePartToYear } from './dateUtils.js';
+// ── 9. Resolved result → clean Pin draft ─────────────────────────────────────
+//
+// Converts a resolved Wikidata binding into a Pin draft.
+//
+// Group assignment, ID generation, location resolution and canonical
+// finalisation are handled separately by groupUtils.js and pinUtils.js.
 
-export function resolvedToPin(resolved, { entityLabel, groupId, groupColor, category = 'culture', significance = 'national', wikipediaUrl = null } = {}) {
+export function resolvedBindingToPinDraft(
+  resolved,
+  {
+    entityLabel,
+    category,
+    significance = 'national',
+    wikipediaUrl = null,
+  } = {}
+) {
   if (!resolved) return null;
 
-  let year = 0;
   let datePart = null;
 
   if (resolved.dateString) {
     datePart = parseSparqlDate(resolved.dateString);
-    year     = datePartToYear(datePart);
   }
 
-  // If we have neither coordinates nor a date, the pin isn't useful
-  const hasCoords = resolved.lat != null && resolved.lng != null;
-  const hasDate   = year !== 0;
-  if (!hasCoords && !hasDate) return null;
+  const hasCoordinates =
+    Number.isFinite(resolved.lat) &&
+    Number.isFinite(resolved.lng) &&
+    resolved.lat >= -90 &&
+    resolved.lat <= 90 &&
+    resolved.lng >= -180 &&
+    resolved.lng <= 180;
+
+  const hasDate = datePart != null;
+
+  // A result needs either a geographical location or a date
+  // to become a useful timeline Pin.
+  if (!hasCoordinates && !hasDate) return null;
 
   return {
-    id:           `${groupId}_${Date.now()}_${Math.random().toString(36).slice(2,6)}`,
-    title:        `${entityLabel} — ${resolved.label}`,
-    description:  resolved.rawValue,
-    year:         year || new Date().getFullYear(),
-    date:         datePart ? { start: datePart, end: null } : null,
-    latitude:     resolved.lat  ?? 0,
-    longitude:    resolved.lng  ?? 0,
+    title: `${entityLabel} — ${resolved.label}`,
+    description: resolved.rawValue ?? '',
+
+    year: hasDate
+      ? datePartToYear(datePart)
+      : new Date().getFullYear(),
+
+    date: hasDate
+      ? { start: datePart, end: null }
+      : null,
+
+    latitude: hasCoordinates ? resolved.lat : null,
+    longitude: hasCoordinates ? resolved.lng : null,
+
     category,
     significance,
-    source:       'Wikidata',
-    search_group: groupId,
-    search_query: entityLabel,
-    search_color: groupColor,
-    wikipedia_url: wikipediaUrl || '',
+    source: 'Wikidata',
+
+    links: wikipediaUrl
+      ? [{ label: 'Wikipedia', url: wikipediaUrl }]
+      : [],
   };
 }
+
+
 
 // ── 10. Low-level SPARQL runner ───────────────────────────────────────────────
 // All functions above use this. Centralised so error handling and headers
@@ -1070,6 +1098,7 @@ export const ORG_PROFILE_PROPS = [
  * Uses P571 (inception date) for the founding pin, P576 (dissolution) for the closing pin.
  * Returns { pins, orgName, wikipediaUrl } — no IDs; caller stamps them.
  */
+
 export async function buildOrgSearchPins(qid, orgName, { con } = {}) {
   const sparqlQuery = `
     SELECT ?itemLabel ?wikipediaUrl ?inceptionDate ?dissolutionDate
@@ -1095,104 +1124,190 @@ export async function buildOrgSearchPins(qid, orgName, { con } = {}) {
       SERVICE wikibase:label { bd:serviceParam wikibase:language "[AUTO_LANGUAGE],en". }
     } LIMIT 1`;
 
-  const endpointUrl = `https://query.wikidata.org/sparql?query=${encodeURIComponent(sparqlQuery)}&format=json`;
   con?.log(`[sparql] org search: "${orgName}"`);
 
-  const response = await fetch(endpointUrl, { headers: { Accept: 'application/sparql-results+json' } });
-  if (!response.ok) throw new Error(`SPARQL error: ${response.statusText}`);
-  const data    = await response.json();
-  const results = data.results.bindings;
-  if (!results.length) return { pins: [], orgName, wikipediaUrl: null };
+    const endpointUrl = `https://query.wikidata.org/sparql?query=${encodeURIComponent(sparqlQuery)}&format=json`;
 
-  const row          = results[0];
+  const response = await fetch(endpointUrl, {
+    headers: { Accept: 'application/sparql-results+json' }
+  });
+
+  if (!response.ok) {
+    throw new Error(`SPARQL error: ${response.statusText}`);
+  }
+
+  const data = await response.json();
+  const results = data.results.bindings;
+
+  if (!results.length) {
+    return { pins: [], orgName, wikipediaUrl: null };
+  }
+
+  const row = results[0];
+  con?.log('[orgs] raw Wikidata bindings:', {
+  inceptionDate: row.inceptionDate?.value,
+  dissolutionDate: row.dissolutionDate?.value,
+  formationPlace: row.formationPlace?.value,
+  formationPlaceLabel: row.formationPlaceLabel?.value,
+  formationPlaceCoords: row.formationPlaceCoords?.value,
+  hqPlace: row.hqPlace?.value,
+  hqPlaceLabel: row.hqPlaceLabel?.value,
+  hqPlaceCoords: row.hqPlaceCoords?.value
+});
   const resolvedName = row.itemLabel?.value || orgName;
   const wikipediaUrl = row.wikipediaUrl?.value
     || `https://en.wikipedia.org/wiki/${encodeURIComponent(resolvedName)}`;
 
-  // ── Resolve location: P740 inline coords → P740 entity → P159 inline → P159 entity ──
-  let latitude = 0, longitude = 0, locationDescription = resolvedName;
+  // Resolve location: formation location first, then headquarters.
+  let coordinates = null;
+  let locationDescription = resolvedName;
 
-  const parseCoordsString = (pointStr) => {
-    if (!pointStr) return null;
-    const parts = pointStr.replace('Point(', '').replace(')', '').split(' ');
-    return { lng: parseFloat(parts[0]), lat: parseFloat(parts[1]) };
+  const parseCoordsString = pointString => {
+    if (!pointString) return null;
+
+    const match = pointString.match(
+      /^Point\(\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s*\)$/
+    );
+
+    if (!match) return null;
+
+    const longitude = Number(match[1]);
+    const latitude = Number(match[2]);
+
+    if (
+      !Number.isFinite(latitude) ||
+      !Number.isFinite(longitude) ||
+      latitude < -90 ||
+      latitude > 90 ||
+      longitude < -180 ||
+      longitude > 180
+    ) {
+      return null;
+    }
+
+    return { latitude, longitude };
   };
 
-  const formationCoordsVal = row.formationPlaceCoords?.value;
-  const hqCoordsVal        = row.hqPlaceCoords?.value;
+  const formationCoordinates = parseCoordsString(
+    row.formationPlaceCoords?.value
+  );
 
-  if (formationCoordsVal) {
-    const c = parseCoordsString(formationCoordsVal);
-    if (c) { latitude = c.lat; longitude = c.lng; locationDescription = row.formationPlaceLabel?.value || 'Formation location'; }
-  } else if (hqCoordsVal) {
-    const c = parseCoordsString(hqCoordsVal);
-    if (c) { latitude = c.lat; longitude = c.lng; locationDescription = row.hqPlaceLabel?.value || 'Headquarters'; }
+  const headquartersCoordinates = parseCoordsString(
+    row.hqPlaceCoords?.value
+  );
+
+  if (formationCoordinates) {
+    coordinates = formationCoordinates;
+    locationDescription =
+      row.formationPlaceLabel?.value || 'Formation location';
+
   } else if (row.formationPlace?.value) {
     const formationQid = row.formationPlace.value.split('/').pop();
-    const resolved     = await resolveEntityCoordinates(formationQid, { con });
-    if (resolved) { latitude = resolved.lat; longitude = resolved.lng; locationDescription = row.formationPlaceLabel?.value || 'Formation location'; }
-  } else if (row.hqPlace?.value) {
-    const hqQid    = row.hqPlace.value.split('/').pop();
-    const resolved = await resolveEntityCoordinates(hqQid, { con });
-    if (resolved) { latitude = resolved.lat; longitude = resolved.lng; locationDescription = row.hqPlaceLabel?.value || 'Headquarters'; }
+    const resolved = await resolveEntityCoordinates(formationQid, { con });
+
+    if (resolved) {
+      coordinates = {
+        latitude: resolved.lat,
+        longitude: resolved.lng,
+      };
+      locationDescription =
+        row.formationPlaceLabel?.value || 'Formation location';
+    }
   }
 
-  // ── Build pins ────────────────────────────────────────────────────────────────
+  if (!coordinates && headquartersCoordinates) {
+    coordinates = headquartersCoordinates;
+    locationDescription =
+      row.hqPlaceLabel?.value || 'Headquarters';
+
+  } else if (!coordinates && row.hqPlace?.value) {
+    const headquartersQid = row.hqPlace.value.split('/').pop();
+    const resolved = await resolveEntityCoordinates(headquartersQid, { con });
+
+    if (resolved) {
+      coordinates = {
+        latitude: resolved.lat,
+        longitude: resolved.lng,
+      };
+      locationDescription =
+        row.hqPlaceLabel?.value || 'Headquarters';
+    }
+  }
+
+  const latitude = coordinates?.latitude ?? null;
+  const longitude = coordinates?.longitude ?? null;
+  const locationStatus = coordinates ? 'source' : 'unknown';
+
+  const links = wikipediaUrl
+    ? [{ label: 'Wikipedia', url: wikipediaUrl }]
+    : [];
+
+  // Build Pin drafts.
   const pins = [];
 
   if (row.inceptionDate?.value) {
-    const datePart    = parseSparqlDate(row.inceptionDate.value);
+    const datePart = parseSparqlDate(row.inceptionDate.value);
     const inceptionYear = datePartToYear(datePart);
-    if (inceptionYear) {
+
+    if (Number.isInteger(inceptionYear)) {
       pins.push({
-        title:        `${resolvedName} — Founded`,
-        description:  `${resolvedName} founded in ${locationDescription}.`,
-        year:         inceptionYear,
-        date:         { start: datePart, end: null },
-        latitude, longitude,
-        category:     'organisations',
+        title: `${resolvedName} — Founded`,
+        description: `${resolvedName} founded in ${locationDescription}.`,
+        year: inceptionYear,
+        date: { start: datePart, end: null },
+        latitude,
+        longitude,
+        location_status: locationStatus,
+        category: 'organisations',
         significance: 'national',
-        source:       'Wikidata SPARQL',
-        wikipedia_url: wikipediaUrl,
+        source: 'Wikidata SPARQL',
+        links,
       });
     }
   }
 
   if (row.dissolutionDate?.value) {
-    const datePart       = parseSparqlDate(row.dissolutionDate.value);
+    const datePart = parseSparqlDate(row.dissolutionDate.value);
     const dissolutionYear = datePartToYear(datePart);
-    if (dissolutionYear) {
+
+    if (Number.isInteger(dissolutionYear)) {
       pins.push({
-        title:        `${resolvedName} — Dissolved`,
-        description:  `${resolvedName} dissolved.`,
-        year:         dissolutionYear,
-        date:         { start: datePart, end: null },
-        latitude, longitude,
-        category:     'organisations',
+        title: `${resolvedName} — Dissolved`,
+        description: `${resolvedName} dissolved.`,
+        year: dissolutionYear,
+        date: { start: datePart, end: null },
+        latitude,
+        longitude,
+        location_status: locationStatus,
+        category: 'organisations',
         significance: 'national',
-        source:       'Wikidata SPARQL',
-        wikipedia_url: wikipediaUrl,
+        source: 'Wikidata SPARQL',
+        links,
       });
     }
   }
 
-  // If no dated pins but we have a location, make an undated location pin
-  if (pins.length === 0 && (latitude !== 0 || longitude !== 0)) {
+  // If there are no dated Pins but a location is known,
+  // create an undated location Pin.
+  if (pins.length === 0 && coordinates) {
     pins.push({
-      title:        resolvedName,
-      description:  `${resolvedName} — location: ${locationDescription}.`,
-      year:         new Date().getFullYear(),
-      date:         null,
-      latitude, longitude,
-      category:     'organisations',
+      title: resolvedName,
+      description: `${resolvedName} — location: ${locationDescription}.`,
+      year: new Date().getFullYear(),
+      date: null,
+      latitude,
+      longitude,
+      location_status: locationStatus,
+      category: 'organisations',
       significance: 'national',
-      source:       'Wikidata SPARQL',
-      wikipedia_url: wikipediaUrl,
+      source: 'Wikidata SPARQL',
+      links,
     });
   }
 
   return { pins, orgName: resolvedName, wikipediaUrl };
 }
+
 
 // ── People profile ────────────────────────────────────────────────────────────
 
@@ -1346,44 +1461,87 @@ export async function buildLivingEntityPins(qid, searchTerm, { con } = {}) {
   const sparqlQuery = `${selectClause} WHERE { ${whereClause} SERVICE wikibase:label { bd:serviceParam wikibase:language "[AUTO_LANGUAGE],en". } } LIMIT 1`;
   const endpointUrl = `https://query.wikidata.org/sparql?query=${encodeURIComponent(sparqlQuery)}&format=json`;
   const queryResponse = await fetch(endpointUrl, { headers: { Accept: 'application/sparql-results+json' } });
-  if (!queryResponse.ok) throw new Error(`SPARQL error: ${queryResponse.statusText}`);
-  const queryData = await queryResponse.json();
-  const results   = queryData.results.bindings;
-  if (!results.length) return { pins: [], entityName: searchTerm, wikipediaUrl: null };
+    if (!queryResponse.ok) {
+    const errorBody = await queryResponse.text();
+    throw new Error(
+      `SPARQL error (${queryResponse.status}): ${errorBody.slice(0, 500) || queryResponse.statusText || 'No response body'}`
+    );
+  }
 
-  const row          = results[0];
-  const entityName   = row.itemLabel?.value || searchTerm;
+  const queryData = await queryResponse.json();
+  const results = queryData.results.bindings;
+
+  if (!results.length) {
+    return { pins: [], entityName: searchTerm, wikipediaUrl: null };
+  }
+
+  const row = results[0];
+  const entityName = row.itemLabel?.value || searchTerm;
   const wikipediaUrl = row.wikipediaUrl?.value || `https://en.wikipedia.org/wiki/${encodeURIComponent(entityName)}`;
-  const pins         = [];
+  const pins = [];
 
   propDefs.forEach(prop => {
     if (!row[prop.sparqlVar]) return;
-    const datePart = parseSparqlDate(row[prop.sparqlVar].value);
-    const year     = datePartToYear(datePart);
-    if (!year) return;
 
-    let latitude = 0, longitude = 0, locationDescription = 'an unknown location';
+    const datePart = parseSparqlDate(row[prop.sparqlVar].value);
+    const year = datePartToYear(datePart);
+
+    if (!Number.isInteger(year)) return;
+
+    let latitude = null;
+    let longitude = null;
+    let locationDescription = 'an unknown location';
+
     if (prop.placeVar) {
       const coordsBinding = row[`${prop.placeVar}Coords`];
+
       if (coordsBinding?.value) {
-        const parts = coordsBinding.value.replace('Point(', '').replace(')', '').split(' ');
-        longitude = parseFloat(parts[0]);
-        latitude  = parseFloat(parts[1]);
+        const parts = coordsBinding.value
+          .replace(/^Point\(/, '')
+          .replace(/\)$/, '')
+          .trim()
+          .split(/\s+/);
+
+        if (parts.length === 2) {
+          const parsedLongitude = Number(parts[0]);
+          const parsedLatitude = Number(parts[1]);
+
+          if (
+            Number.isFinite(parsedLongitude) &&
+            Number.isFinite(parsedLatitude) &&
+            parsedLongitude >= -180 &&
+            parsedLongitude <= 180 &&
+            parsedLatitude >= -90 &&
+            parsedLatitude <= 90
+          ) {
+            longitude = parsedLongitude;
+            latitude = parsedLatitude;
+          }
+        }
       }
+
       const labelBinding = row[`${prop.placeVar}Label`];
-      if (labelBinding?.value) locationDescription = labelBinding.value;
+      if (labelBinding?.value) {
+        locationDescription = labelBinding.value;
+      }
     }
 
+    const hasLocation = Number.isFinite(latitude) && Number.isFinite(longitude);
+
     pins.push({
-      title:        `${entityName} — ${prop.label}`,
-      description:  `${prop.label} of ${entityName}${prop.placeVar ? ` in ${locationDescription}` : ''}.`,
+      title: `${entityName} — ${prop.label}`,
+      description: `${prop.label} of ${entityName}${prop.placeVar ? ` in ${locationDescription}` : ''}.`,
       year,
-      date:         { start: datePart, end: null },
-      latitude,     longitude,
-      category:     'livingEntities',
+      date: { start: datePart, end: null },
+      latitude,
+      longitude,
+      location_status: hasLocation ? 'source' : 'unknown',
+      category: 'livingEntities',
       significance: 'global',
-      source:       'Wikidata SPARQL',
-      wikipedia_url: wikipediaUrl,
+      source: 'Wikidata SPARQL',
+      links: [
+        { label: 'Wikipedia', url: wikipediaUrl },
+      ],
     });
   });
 
