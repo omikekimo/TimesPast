@@ -16,7 +16,7 @@
 
 // Increment this when the structure of the canonical persisted data changes.
 // This is independent of the application's package version.
-export const DATA_SCHEMA_VERSION = 2;
+export const DATA_SCHEMA_VERSION = 3;
 
 // ── Canonical Group model ────────────────────────────────────────────────────
 //
@@ -153,6 +153,110 @@ export function resolvePinGroup(pin, groups = []) {
     name: pin?.search_query || groupId,
     color: pin?.search_color || '#6b7280',
   };
+}
+
+// ── Canonical Polygon constructor ────────────────────────────────────────────
+//
+// A Polygon is a geographical area represented by GeoJSON.
+//
+// Canonical structure:
+//
+// {
+//   id:           string,
+//   title:        string,
+//   category:     one of POLYGON_CATEGORY_IDS,
+//   layer:        string,
+//   description:  string,
+//   geojson:      GeoJSON object,
+//   color:        string,
+//   source:       string | null,
+//   group_id:     string | null,
+//   source_query: string | null
+// }
+//
+// Layer and category are deliberately independent.
+// Group membership is independent of both.
+//
+// This function does not generate IDs. The caller must provide an ID.
+
+export function createPolygonRecord(input = {}) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new TypeError('A Polygon must be created from an object.');
+  }
+
+  return {
+    id: input.id ?? null,
+    title: typeof input.title === 'string' ? input.title.trim() : '',
+    category: input.category ?? null,
+    layer: typeof input.layer === 'string' ? input.layer.trim() : '',
+    description: typeof input.description === 'string'
+      ? input.description
+      : '',
+    geojson: input.geojson ?? null,
+    color: typeof input.color === 'string' ? input.color.trim() : '',
+    source: input.source ?? null,
+    group_id: input.group_id ?? null,
+    source_query: input.source_query ?? null,
+  };
+}
+
+
+// Returns an array of validation errors.
+// An empty array means the Polygon passed these structural checks.
+
+export function validatePolygonRecord(polygon) {
+  const errors = [];
+
+  if (!polygon || typeof polygon !== 'object' || Array.isArray(polygon)) {
+    return ['Polygon must be an object.'];
+  }
+
+  if (typeof polygon.id !== 'string' || !polygon.id.trim()) {
+    errors.push('Polygon must have a non-empty string ID.');
+  }
+
+  if (typeof polygon.title !== 'string' || !polygon.title.trim()) {
+    errors.push('Polygon must have a non-empty title.');
+  }
+
+  if (!POLYGON_CATEGORY_BY_ID[polygon.category]) {
+    errors.push(`Unknown Polygon category: ${polygon.category}`);
+  }
+
+  if (typeof polygon.layer !== 'string' || !polygon.layer.trim()) {
+    errors.push('Polygon must have a non-empty layer.');
+  }
+
+  if (typeof polygon.description !== 'string') {
+    errors.push('Polygon description must be a string.');
+  }
+
+  if (
+    !polygon.geojson ||
+    typeof polygon.geojson !== 'object' ||
+    Array.isArray(polygon.geojson) ||
+    typeof polygon.geojson.type !== 'string'
+  ) {
+    errors.push('Polygon must contain a valid GeoJSON object.');
+  }
+
+  if (typeof polygon.color !== 'string' || !polygon.color.trim()) {
+    errors.push('Polygon must have a non-empty colour value.');
+  }
+
+  if (polygon.source != null && typeof polygon.source !== 'string') {
+    errors.push('Polygon source must be a string or null.');
+  }
+
+  if (polygon.group_id != null && typeof polygon.group_id !== 'string') {
+    errors.push('Polygon group_id must be a string or null.');
+  }
+
+  if (polygon.source_query != null && typeof polygon.source_query !== 'string') {
+    errors.push('Polygon source_query must be a string or null.');
+  }
+
+  return errors;
 }
 
 // ── Pin record definition ────────────────────────────────────────────────────
@@ -498,5 +602,35 @@ export const PIN_CATEGORY_BY_ID = Object.freeze(
 export const PIN_CATEGORY_COLORS = Object.freeze(
   Object.fromEntries(
     PIN_CATEGORIES.map(category => [category.id, category.color])
+  ) )
+
+// ── Polygon categories ───────────────────────────────────────────────────────
+//
+// A Polygon is a geographical area or boundary.
+// Its category describes what the individual Polygon represents.
+// Its layer identifies the application subject area it belongs to.
+//
+// A layer may contain multiple Polygon categories.
+
+const definePolygonCategory = (id, label) => Object.freeze({
+  id,
+  label,
+});
+
+export const POLYGON_CATEGORIES = Object.freeze([
+  definePolygonCategory('species_range',      'Species Range'),
+  definePolygonCategory('occurrence_range',   'Occurrence Distribution'),
+  definePolygonCategory('phenomenon_spread',  'Phenomenon Spread'),
+  definePolygonCategory('weather_track',      'Weather Track'),
+]);
+
+export const POLYGON_CATEGORY_IDS = Object.freeze(
+  POLYGON_CATEGORIES.map(category => category.id)
+);
+
+export const POLYGON_CATEGORY_BY_ID = Object.freeze(
+  Object.fromEntries(
+    POLYGON_CATEGORIES.map(category => [category.id, category])
   )
 );
+

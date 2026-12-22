@@ -62,6 +62,7 @@ import {
   finalisePinDrafts,
   hasValidCoordinatePair,
 } from '@/lib/pinUtils';
+import { finalisePolygonDrafts } from '@/lib/polygonUtils';
 
 // Application adapter for search Group resolution.
 //
@@ -134,6 +135,11 @@ export function useMapHandlers({
   lockedEventIds,
   markerRefs,
   polygons,
+  weatherTrackCache,
+  weatherActiveVariables,
+  weatherShowBoundary,
+  hiddenWeatherTrackKeys,
+  pinYear,
   // state setters
   setEvents,
   setNotes,
@@ -155,6 +161,10 @@ export function useMapHandlers({
   setProfileData,
   setPolygons,
   setWeatherTrackCache,
+  setWeatherActiveVariables,
+  setWeatherShowBoundary,
+  setHiddenWeatherTrackKeys,
+  setPinYear,
   // console context
   con,
 }) {
@@ -314,98 +324,290 @@ export function useMapHandlers({
 
   // ── Session ───────────────────────────────────────────────────────────────
 
-    // ── Session ───────────────────────────────────────────────────────────────
+  const handleSaveSession = useCallback((sessionData) => {
+    const fullData = buildSessionSnapshot({
+      events,
+      notes,
+      groups,
+      activeLayers,
+      timeRange,
+      polygons,
+      weatherTrackCache,
+      weatherActiveVariables,
+      weatherShowBoundary,
+      hiddenWeatherTrackKeys,
+      pinYear,
+    });
 
- const handleSaveSession = useCallback((sessionData) => {
-  const fullData = buildSessionSnapshot({ events, notes, groups, activeLayers, timeRange, polygons });
-  saveSessionBlob(sessionData.id, fullData);
-  con?.success(`[session] saved: "${sessionData.name}" — ${events.length} pin(s), ${notes.length} note(s)`);
-}, [events, notes, groups, activeLayers, timeRange, polygons, con]);
+    try {
+      saveSessionBlob(sessionData.id, fullData);
 
-const handleLoadSession = useCallback((sessionData) => {
-  try {
-    const data = loadSessionBlob(sessionData.id);
-    if (data) {
-      if (data.events)       setEvents(data.events);
-      if (data.notes)        setNotes(data.notes);
-      if (data.groups)       setGroups(data.groups);
-      if (data.activeLayers) setActiveLayers(data.activeLayers);
-      if (data.timeRange)    setTimeRange(data.timeRange);
-      if (data.polygons)     setPolygons(data.polygons);
-      con?.success(`[session] loaded: "${sessionData.name}" — ${data.events?.length || 0} pin(s), ${data.notes?.length || 0} note(s)`);
-    } else {
-      if (sessionData.activeLayers) setActiveLayers(sessionData.activeLayers);
-      if (sessionData.timeRange)    setTimeRange(sessionData.timeRange);
-      con?.warn(`[session] "${sessionData.name}" has no saved pin data — view settings restored only`);
-    }
-  } catch (err) {
-    con?.error(`[session] load failed: ${err.message}`);
-  }
-}, [setEvents, setNotes, setGroups, setActiveLayers, setTimeRange, con]);
-
-const handleExportData = useCallback((sessionInfo, filenameOverride = null) => {
-  const exportData  = { events, notes, groups, session: sessionInfo };
-  const defaultName = `timespast-export-${new Date().toISOString().split('T')[0]}.json`;
-  downloadJson(exportData, filenameOverride ? `${filenameOverride}.json` : defaultName);
-  con?.success('[session] data exported');
-}, [events, notes, groups, con]);
-
-const handleImportData = useCallback(async () => {
-  try {
-    const data = await readJsonFile();
-
-    const hasEvents = Array.isArray(data.events);
-    const hasNotes = Array.isArray(data.notes);
-    const hasGroups = Array.isArray(data.groups);
-
-    // Restore the supplied collections.
-    // Explicitly supplied empty arrays are meaningful and should be preserved.
-    if (hasEvents) {
-      setEvents(data.events);
-    }
-
-    if (hasNotes) {
-      setNotes(data.notes);
-    }
-
-    // Restore canonical Groups, then reconstruct any missing Groups
-    // referenced by legacy Pins.
-    if (hasGroups || hasEvents) {
-      const importedGroups = hasGroups ? data.groups : [];
-      const importedEvents = hasEvents ? data.events : [];
-
-      const reconciledGroups = reconcileGroupsWithPins(
-        importedGroups,
-        importedEvents
+      con?.success(
+        `[session] saved: "${sessionData.name}" — ` +
+        `${events.length} Pin(s), ${notes.length} note(s), ` +
+        `${Object.keys(fullData.weatherTrackCache).length} Weather Track(s)`
       );
-
-      setGroups(reconciledGroups);
+    } catch (err) {
+      con?.error(`[session] save failed: ${err.message}`);
     }
+  }, [
+    events,
+    notes,
+    groups,
+    activeLayers,
+    timeRange,
+    polygons,
+    weatherTrackCache,
+    weatherActiveVariables,
+    weatherShowBoundary,
+    hiddenWeatherTrackKeys,
+    pinYear,
+    con,
+  ]);
 
-    if (data.session?.activeLayers) {
-      setActiveLayers(data.session.activeLayers);
+
+  const handleLoadSession = useCallback((sessionData) => {
+    try {
+      const data = loadSessionBlob(sessionData.id);
+
+      if (data) {
+        if (Array.isArray(data.events)) {
+          setEvents(data.events);
+        }
+
+        if (Array.isArray(data.notes)) {
+          setNotes(data.notes);
+        }
+
+        if (Array.isArray(data.groups)) {
+          setGroups(data.groups);
+        }
+
+        if (Array.isArray(data.activeLayers)) {
+          setActiveLayers(data.activeLayers);
+        }
+
+        if (data.timeRange) {
+          setTimeRange(data.timeRange);
+        }
+
+        if (Array.isArray(data.polygons)) {
+          setPolygons(data.polygons);
+        }
+
+        if (data.weatherTrackCache && typeof data.weatherTrackCache === 'object') {
+          setWeatherTrackCache(data.weatherTrackCache);
+        }
+
+        if (Array.isArray(data.weatherActiveVariables)) {
+          setWeatherActiveVariables(data.weatherActiveVariables);
+        }
+
+        if (typeof data.weatherShowBoundary === 'boolean') {
+          setWeatherShowBoundary(data.weatherShowBoundary);
+        }
+
+        if (Array.isArray(data.hiddenWeatherTrackKeys)) {
+          setHiddenWeatherTrackKeys(new Set(data.hiddenWeatherTrackKeys));
+        }
+
+        if (Number.isFinite(data.pinYear)) {
+          setPinYear(data.pinYear);
+        }
+
+        con?.success(
+          `[session] loaded: "${sessionData.name}" — ` +
+          `${data.events?.length || 0} Pin(s), ` +
+          `${Object.keys(data.weatherTrackCache || {}).length} Weather Track(s)`
+        );
+      } else {
+        if (sessionData.activeLayers) {
+          setActiveLayers(sessionData.activeLayers);
+        }
+
+        if (sessionData.timeRange) {
+          setTimeRange(sessionData.timeRange);
+        }
+
+        con?.warn(
+          `[session] "${sessionData.name}" has no saved data — view settings restored only`
+        );
+      }
+    } catch (err) {
+      con?.error(`[session] load failed: ${err.message}`);
     }
+  }, [
+    setEvents,
+    setNotes,
+    setGroups,
+    setActiveLayers,
+    setTimeRange,
+    setPolygons,
+    setWeatherTrackCache,
+    setWeatherActiveVariables,
+    setWeatherShowBoundary,
+    setHiddenWeatherTrackKeys,
+    setPinYear,
+    con,
+  ]);
 
-    if (data.session?.timeRange) {
-      setTimeRange(data.session.timeRange);
-    }
 
-    con?.success(
-      `[session] imported ${data.events?.length || 0} pin(s) and ` +
-      `${hasGroups ? data.groups.length : 'reconstructed'} Group(s)`
+  const handleExportData = useCallback((sessionInfo, filenameOverride = null) => {
+    const fullData = buildSessionSnapshot({
+      events,
+      notes,
+      groups,
+      activeLayers,
+      timeRange,
+      polygons,
+      weatherTrackCache,
+      weatherActiveVariables,
+      weatherShowBoundary,
+      hiddenWeatherTrackKeys,
+      pinYear,
+    });
+
+    // Preserve the existing export format, with view settings inside "session".
+    const {
+      activeLayers: exportedActiveLayers,
+      timeRange: exportedTimeRange,
+      ...exportCollections
+    } = fullData;
+
+    const exportData = {
+      ...exportCollections,
+      session: {
+        ...sessionInfo,
+        activeLayers: exportedActiveLayers,
+        timeRange: exportedTimeRange,
+      },
+    };
+
+    const defaultName =
+      `timespast-export-${new Date().toISOString().split('T')[0]}.json`;
+
+    downloadJson(
+      exportData,
+      filenameOverride ? `${filenameOverride}.json` : defaultName
     );
 
-  } catch (err) {
-    con?.error(`[session] import failed: ${err.message}`);
-  }
-}, [
-  setEvents,
-  setNotes,
-  setGroups,
-  setActiveLayers,
-  setTimeRange,
-  con,
-]);
+    con?.success('[session] data exported');
+  }, [
+    events,
+    notes,
+    groups,
+    activeLayers,
+    timeRange,
+    polygons,
+    weatherTrackCache,
+    weatherActiveVariables,
+    weatherShowBoundary,
+    hiddenWeatherTrackKeys,
+    pinYear,
+    con,
+  ]);
+
+
+  const handleImportData = useCallback(async () => {
+    try {
+      const data = await readJsonFile();
+
+      const hasEvents = Array.isArray(data.events);
+      const hasNotes = Array.isArray(data.notes);
+      const hasGroups = Array.isArray(data.groups);
+      const hasPolygons = Array.isArray(data.polygons);
+
+      const hasWeatherTrackCache =
+        data.weatherTrackCache &&
+        typeof data.weatherTrackCache === 'object' &&
+        !Array.isArray(data.weatherTrackCache);
+
+      // Restore the supplied collections.
+      if (hasEvents) {
+        setEvents(data.events);
+      }
+
+      if (hasNotes) {
+        setNotes(data.notes);
+      }
+
+      if (hasPolygons) {
+        setPolygons(data.polygons);
+      }
+
+      // Restore canonical Groups, then reconstruct any missing Groups
+      // referenced by legacy Pins.
+      if (hasGroups || hasEvents) {
+        const importedGroups = hasGroups ? data.groups : [];
+        const importedEvents = hasEvents ? data.events : [];
+
+        const reconciledGroups = reconcileGroupsWithPins(
+          importedGroups,
+          importedEvents
+        );
+
+        setGroups(reconciledGroups);
+      }
+
+      // Restore Weather source data and display settings.
+      if (hasWeatherTrackCache) {
+        setWeatherTrackCache(data.weatherTrackCache);
+      }
+
+      if (Array.isArray(data.weatherActiveVariables)) {
+        setWeatherActiveVariables(data.weatherActiveVariables);
+      }
+
+      if (typeof data.weatherShowBoundary === 'boolean') {
+        setWeatherShowBoundary(data.weatherShowBoundary);
+      }
+
+      if (Array.isArray(data.hiddenWeatherTrackKeys)) {
+        setHiddenWeatherTrackKeys(new Set(data.hiddenWeatherTrackKeys));
+      }
+
+      if (Number.isFinite(data.pinYear)) {
+        setPinYear(data.pinYear);
+      }
+
+      // Restore view settings from the session section.
+      const importedActiveLayers = Array.isArray(data.session?.activeLayers)
+        ? data.session.activeLayers
+        : data.activeLayers;
+
+      if (Array.isArray(importedActiveLayers)) {
+        setActiveLayers(importedActiveLayers);
+      }
+
+      const importedTimeRange = data.session?.timeRange ?? data.timeRange;
+
+      if (importedTimeRange) {
+        setTimeRange(importedTimeRange);
+      }
+
+      con?.success(
+        `[session] imported ${data.events?.length || 0} Pin(s), ` +
+        `${data.polygons?.length || 0} Polygon(s) and ` +
+        `${Object.keys(data.weatherTrackCache || {}).length} Weather Track(s)`
+      );
+
+    } catch (err) {
+      con?.error(`[session] import failed: ${err.message}`);
+    }
+  }, [
+    setEvents,
+    setNotes,
+    setGroups,
+    setPolygons,
+    setWeatherTrackCache,
+    setWeatherActiveVariables,
+    setWeatherShowBoundary,
+    setHiddenWeatherTrackKeys,
+    setPinYear,
+    setActiveLayers,
+    setTimeRange,
+    con,
+  ]);
 
 
   const handleClearSession = useCallback(() => {
@@ -1581,57 +1783,108 @@ const handleOrgProfile = useCallback(async (qid, label) => {
 
   // ── Living entities — species range (polygon) search ─────────────────────
 
-  const handleSpeciesRange = useCallback(async (qid, label, { useWikidata = true, useGBIF = false } = {}) => {
+    // ── Living entities — species range (polygon) search ─────────────────────
+
+  const handleSpeciesRange = useCallback(async (
+    qid,
+    label,
+    { useWikidata = true, useGBIF = false } = {}
+  ) => {
+    if (!qid) return;
+
     setIsSearching(true);
-    con?.log(`[livingEntities] range: "${label}" (${qid}) wikidata=${useWikidata} gBIF=${useGBIF}`);
-    const newPolygons = [];
+    con?.log(
+      `[livingEntities] range: "${label}" (${qid}) ` +
+      `wikidata=${useWikidata} GBIF=${useGBIF}`
+    );
+
+    const polygonDrafts = [];
+
     try {
       if (useWikidata) {
         const geoshape = await fetchWikidataGeoshape(qid, { con });
+
         if (geoshape) {
-          newPolygons.push({
-            id:      `wikidata_${qid}_${Date.now()}`,
-            label,
+          polygonDrafts.push({
+            title: label,
+            category: 'species_range',
+            layer: 'livingEntities',
+            description: `Wikidata geoshape (P3896) for ${label}.`,
             geojson: geoshape,
-            color:   '#65a30d',   // lime-600 — Wikidata geoshape fill
-            source:  'wikidata',
+            color: '#65a30d',
+            source: 'wikidata',
           });
-          con?.success(`[livingEntities] Wikidata geoshape loaded for "${label}"`);
+
+          con?.success(
+            `[livingEntities] Wikidata geoshape loaded for "${label}"`
+          );
         } else {
-          con?.warn(`[livingEntities] no Wikidata geoshape (P3896) for "${label}"`);
+          con?.warn(
+            `[livingEntities] no Wikidata geoshape (P3896) for "${label}"`
+          );
         }
       }
 
       if (useGBIF) {
-         const neLayer = await fetchGBIFOccurrences(label, { con });
-        if (neLayer) {
-          newPolygons.push({
-            id:      `gbif_${Date.now()}`,
-            label,
-            geojson: neLayer,
-            color:   '#0ea5e9',   // sky-500 — GBIF occurrence range
-            source:  'gbif',
+        const gbifGeoJson = await fetchGBIFOccurrences(label, { con });
+
+        if (gbifGeoJson) {
+          polygonDrafts.push({
+            title: label,
+            category: 'occurrence_range',
+            layer: 'livingEntities',
+            description: `GBIF occurrence distribution for ${label}.`,
+            geojson: gbifGeoJson,
+            color: '#0ea5e9',
+            source: 'gbif',
           });
-          con?.success(`[livingEntities] Natural Earth countries layer loaded`);
+
+          con?.success(
+            `[livingEntities] GBIF occurrence range loaded for "${label}"`
+          );
         } else {
-          con?.warn(`[livingEntities] Natural Earth layer failed to load`);
+          con?.warn(
+            `[livingEntities] no GBIF occurrence data found for "${label}"`
+          );
         }
       }
 
-      // Custom GeoJSON stub — user-supplied file upload (future feature)
-      // const userGeojson = await loadUserGeoJson();
-      // if (userGeojson) newPolygons.push({ id: `user_${Date.now()}`, label: 'User GeoJSON', geojson: userGeojson, color: '#7c3aed', source: 'user' });
+      if (polygonDrafts.length > 0) {
+        // Reuse the Group created by an individual search for this entity.
+        // If no such Group exists yet, create one for the Polygon records.
+        const { group } = resolveGroupForSearch(
+          label,
+          groups,
+          { reuseExisting: true }
+        );
 
-      if (newPolygons.length > 0) {
+        const newPolygons = finalisePolygonDrafts(
+          polygonDrafts,
+          {
+            groupId: group.id,
+            sourceQuery: label,
+            idPrefix: 'living',
+          }
+        );
+
+        setGroups(prev => addGroupIfMissing(prev, group));
         setPolygons(prev => [...prev, ...newPolygons]);
+
+        con?.success(
+          `[livingEntities] added ${newPolygons.length} Polygon(s) ` +
+          `to Group "${group.name}"`
+        );
       } else {
-        con?.warn(`[livingEntities] no polygon data found for "${label}" — check sources`);
+        con?.warn(
+          `[livingEntities] no polygon data found for "${label}" — check sources`
+        );
       }
     } catch (err) {
       con?.error(`[livingEntities] species range failed: ${err.message}`);
+    } finally {
+      setIsSearching(false);
     }
-    setIsSearching(false);
-  }, [setPolygons, setIsSearching, con]);
+  }, [groups, setGroups, setPolygons, setIsSearching, con]);
 
   // ── Living entities — profile viewer ─────────────────────────────────────
 
@@ -1951,7 +2204,7 @@ const handleOrgProfile = useCallback(async (qid, label) => {
 
       const hull = computeConvexHull(latLngPoints);
 
-      if (hull) {
+            if (hull) {
         const hullGeoJson = {
           type: 'FeatureCollection',
           features: [{
@@ -1965,17 +2218,32 @@ const handleOrgProfile = useCallback(async (qid, label) => {
             properties: { name: label },
           }],
         };
-        setPolygons(prev => [...prev, {
-          id:     `phenom_${qid}_${Date.now()}`,
-          label,
-          geojson: hullGeoJson,
-          color:   groupColor,
-          source:  'phenomena',
-          layer:   'phenomena',
-        }]);
-        con?.success(`[phenomena] convex hull polygon added (${hull.length} vertices)`);
+
+        const [polygon] = finalisePolygonDrafts(
+          [{
+            title: label,
+            category: 'phenomenon_spread',
+            layer: 'phenomena',
+            description: `Convex hull of the mapped locations for ${label}.`,
+            geojson: hullGeoJson,
+            color: '#eab308',
+            source: 'phenomena',
+          }],
+          {
+            groupId,
+            sourceQuery: label,
+            idPrefix: 'phenomena',
+          }
+        );
+
+        setPolygons(prev => [...prev, polygon]);
+        con?.success(
+          `[phenomena] convex hull Polygon added (${hull.length} vertices)`
+        );
       } else {
-        con?.warn(`[phenomena] not enough distinct points for a hull polygon (need ≥ 3)`);
+        con?.warn(
+          `[phenomena] not enough distinct points for a hull polygon (need ≥ 3)`
+        );
       }
     } catch (err) {
       con?.error(`[phenomena] spread failed: ${err.message}`);
@@ -2137,7 +2405,7 @@ const handleOrgProfile = useCallback(async (qid, label) => {
         .map(p => ({ lat: p.latitude, lng: p.longitude }));
 
       const hull = computeConvexHull(latLngPoints);
-      if (hull) {
+            if (hull) {
         const hullGeoJson = {
           type: 'FeatureCollection',
           features: [{
@@ -2151,15 +2419,28 @@ const handleOrgProfile = useCallback(async (qid, label) => {
             properties: { name: label },
           }],
         };
-        setPolygons(prev => [...prev, {
-          id:     `weather_${qid}_${Date.now()}`,
-          label,
-          geojson: hullGeoJson,
-          color:   groupColor,
-          source:  'weather',
-          layer:   'weather',
-        }]);
-        con?.success(`[weather] track hull polygon added (${hull.length} vertices)`);
+
+        const [polygon] = finalisePolygonDrafts(
+          [{
+            title: label,
+            category: 'weather_track',
+            layer: 'weather',
+            description: `Convex hull of the weather track for ${label}.`,
+            geojson: hullGeoJson,
+            color: '#06b6d4',
+            source: 'weather',
+          }],
+          {
+            groupId,
+            sourceQuery: label,
+            idPrefix: 'weather',
+          }
+        );
+
+        setPolygons(prev => [...prev, polygon]);
+        con?.success(
+          `[weather] track hull Polygon added (${hull.length} vertices)`
+        );
       }
     } catch (err) {
       con?.error(`[weather] track failed: ${err.message}`);

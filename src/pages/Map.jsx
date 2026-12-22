@@ -149,7 +149,13 @@ function MapPageInner() {
 
     const handlers = useMapHandlers({
   events, filteredEvents, notes, groups, activeLayers, timeRange, comparisonEvents,
-  lockedEventIds, markerRefs, polygons, pendingLocationPin,
+  lockedEventIds, markerRefs, polygons,
+  weatherTrackCache,
+  weatherActiveVariables,
+  weatherShowBoundary,
+  hiddenWeatherTrackKeys,
+  pinYear,
+  pendingLocationPin,
   setEvents, setNotes, setGroups, setComparisonEvents,
   setHiddenEventIds, setLockedEventIds,
   setSelectedEvent, setActiveLayers,
@@ -160,6 +166,10 @@ function MapPageInner() {
   setProfileData,
   setPolygons,
   setWeatherTrackCache,
+  setWeatherActiveVariables,
+  setWeatherShowBoundary,
+  setHiddenWeatherTrackKeys,
+  setPinYear,
   con
 });
 
@@ -209,8 +219,38 @@ function MapPageInner() {
 
       // ── appState snapshot (used by command runner) ────────────────────────────
   const appState = useMemo(() => ({
-    events, notes, groups, activeLayers, timeRange, searchQuery, filteredEvents,
-  }), [events, notes, groups, activeLayers, timeRange, searchQuery, filteredEvents]);
+
+    events,
+    notes,
+    groups,
+    polygons,
+    weatherTrackCache,
+    weatherActiveVariables,
+    weatherShowBoundary,
+    hiddenWeatherTrackKeys,
+    pinYear,
+    activeLayers,
+    timeRange,
+    searchQuery,
+    filteredEvents,
+
+  }), [
+
+    events,
+    notes,
+    groups,
+    polygons,
+    weatherTrackCache,
+    weatherActiveVariables,
+    weatherShowBoundary,
+    hiddenWeatherTrackKeys,
+    pinYear,
+    activeLayers,
+    timeRange,
+    searchQuery,
+    filteredEvents,
+
+  ]);
 
   const setAppState = useCallback((patch) => {
     if ('events'       in patch) setEvents(patch.events);
@@ -694,7 +734,7 @@ pendingLocationPin,
                           <div className="flex items-center gap-1.5 mb-1">
                             <span className="w-2.5 h-2.5 rounded-full flex-shrink-0"
                               style={{ backgroundColor: poly.color }} />
-                            <p className="font-bold text-xs text-gray-900">{poly.label}</p>
+                            <p className="font-bold text-xs text-gray-900">{poly.title}</p>
                           </div>
                           <p className="text-[10px] text-gray-400 uppercase tracking-wide">{poly.source} range</p>
                         </div>

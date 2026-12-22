@@ -274,7 +274,7 @@ const orphanNotes   = notes.filter(n => !n.parent_pin_id || !eventIds.has(n.pare
                   <div className="w-2.5 h-2.5 rounded-full flex-shrink-0"
                     style={{ backgroundColor: poly.color }} />
                   <div className="flex-1 min-w-0">
-                    <p className="text-xs font-medium text-gray-700 truncate">{poly.label}</p>
+                    <p className="text-xs font-medium text-gray-700 truncate">{poly.title}</p>
                     <p className="text-[10px] text-gray-400 uppercase">{poly.source} range</p>
                   </div>
                 </div>

@@ -1,5 +1,6 @@
 import { downloadJson }                    from '@/lib/fileUtils';
 import { buildFullCSV } from '@/lib/csvUtils';
+import { buildSessionSnapshot } from '@/lib/sessionUtils';
 
 const today = () => new Date().toISOString().split('T')[0];
 
@@ -14,7 +15,7 @@ export default {
   description: 'Export data. Flags: -se session JSON · -csv spreadsheet · -con console log',
   usage:       'export <flag>  e.g. export -se  or  export -csv',
 
-  async run({ console: con, appState, handlers, rawInput, ask }) {
+  async run({ console: con, polygons, appState, handlers, rawInput, ask }) {
     const parts = rawInput.trim().split(/\s+/);
     const flag  = parts[1];
 
@@ -29,20 +30,34 @@ export default {
     switch (flag) {
 
       case '-se': {
-        const { events, notes, groups, activeLayers, timeRange } = appState;
+        const { events = [], notes = [] } = appState;
+
         const defaultName = `timespast-session-${today()}`;
-        const rawName     = await promptFilename(ask, defaultName);
-        if (!rawName?.trim()) { con.warn('Export cancelled.'); return; }
+        const rawName = await promptFilename(ask, defaultName);
+        if (!rawName?.trim()) {
+          con.warn('Export cancelled.');
+          return;
+        }
+
         const filename = rawName.trim();
 
-        const exportData = { events, notes, groups, activeLayers, timeRange,
-          exportedAt: new Date().toISOString() };
+        const exportData = {
+          ...buildSessionSnapshot(appState),
+          exportedAt: new Date().toISOString(),
+        };
+
         downloadJson(exportData, `${filename}.json`);
-        con.success(`Session exported as ${filename}.json  (${events.length} pins, ${notes.length} notes)`);
+
+        con.success(
+          `Session exported as ${filename}.json ` +
+          `(${events.length} Pins, ${notes.length} notes, ` +
+          `${Object.keys(appState.weatherTrackCache || {}).length} Weather Tracks)`
+        );
+
         break;
       }
 
-            case '-csv': {
+      case '-csv': {
         const { events: pins, notes, groups } = appState;
 
         const defaultName = `timespast-pins-${today()}`;
