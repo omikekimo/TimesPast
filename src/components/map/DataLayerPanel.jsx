@@ -1,10 +1,14 @@
 import React, { useState } from "react";
 import { Eye, EyeOff, Lock, Unlock, Trash2, Layers, Pencil, ChevronDown, ChevronRight, StickyNote, Cloud, Loader2  } from "lucide-react";
 import EditPinModal from "./EditPinModal";
-import { getPinGroupId, resolvePinGroup } from "@/lib/dataModel";
+import {
+  getPinGroupId,
+  resolvePinGroup,
+  POLYGON_CATEGORY_BY_ID,
+} from "@/lib/dataModel";
 
 const categoryColors = {
-  people:           { bg: '#f59e0b', label: 'People'           },
+  people:           { bg: '#f59e0b', label: 'People'            },
   organisations:    { bg: '#f97316', label: 'Organisations'     },
   livingEntities:   { bg: '#84cc16', label: 'Living Entities'   },
   artificialAgents: { bg: '#0ea5e9', label: 'Artificial Agents' },
@@ -117,28 +121,53 @@ export default function DataLayerPanel({
     );
   }
 
-  // Build groups using canonical Group records.
-  // Legacy Pins are supported through the relationship helper.
+    // Build Groups containing both Pins and Polygons.
+  // The Group collection is authoritative for canonical records.
+  // Legacy Pin relationships continue to use the existing helpers.
+
   const groupList = [];
   const groupMap = {};
 
-  events.forEach(event => {
-    const groupId = getPinGroupId(event);
+  const ensureGroup = (groupId, resolvedGroup = null) => {
     const key = groupId || "__ungrouped__";
-    const pinGroup = resolvePinGroup(event, groups);
 
     if (!groupMap[key]) {
       groupMap[key] = {
         key,
-        name: pinGroup?.name || "Ungrouped",
-        color: pinGroup?.color || "#6b7280",
+        name: resolvedGroup?.name || "Ungrouped",
+        color: resolvedGroup?.color || "#6b7280",
         events: [],
+        polygons: [],
       };
 
       groupList.push(groupMap[key]);
     }
 
-    groupMap[key].events.push(event);
+    return groupMap[key];
+  };
+
+  // Add Pins to their Groups.
+  events.forEach(event => {
+    const groupId = getPinGroupId(event);
+    const pinGroup = resolvePinGroup(event, groups);
+
+    ensureGroup(groupId, pinGroup).events.push(event);
+  });
+
+  // Add Polygons using their canonical group_id.
+  polygons.forEach(polygon => {
+    const groupId = polygon.group_id;
+
+    const polygonGroup = groupId
+      ? groups.find(group => group.id === groupId)
+      : null;
+
+    ensureGroup(groupId, polygonGroup).polygons.push(polygon);
+  });
+
+  // Sort Pins chronologically within each Group.
+  groupList.forEach(group => {
+    group.events.sort((a, b) => (a.year ?? 0) - (b.year ?? 0));
   });
 
   // Sort each group chronologically
@@ -231,7 +260,7 @@ const orphanNotes   = notes.filter(n => !n.parent_pin_id || !eventIds.has(n.pare
               <GroupHeader
                 groupName={group.name}
                 color={group.color}
-                count={group.events.length}
+                count={group.events.length + group.polygons.length}
                 collapsed={isCollapsed}
                 onToggle={() => setCollapsed(c => ({ ...c, [group.key]: !c[group.key] }))}
                 onRename={name => handleRenameGroup(group.key, name)}
@@ -242,6 +271,42 @@ const orphanNotes   = notes.filter(n => !n.parent_pin_id || !eventIds.has(n.pare
                 {group.events.map(event => (
                   <EventRow key={event.id} event={event} />
                 ))}
+                {group.polygons.map(polygon => {
+  const categoryLabel =
+    POLYGON_CATEGORY_BY_ID[polygon.category]?.label || polygon.category;
+
+  return (
+    <div
+      key={`polygon-${polygon.id}`}
+      className="flex items-center justify-between px-2 py-1.5 rounded-lg border border-transparent hover:bg-gray-50 hover:border-gray-200 transition-colors"
+    >
+      <div className="flex items-center gap-2 min-w-0">
+        <div
+          className="w-3 h-3 rounded-sm flex-shrink-0"
+          style={{ backgroundColor: polygon.color }}
+        />
+
+        <div className="flex-1 min-w-0">
+          <p className="text-xs font-medium text-gray-900 truncate">
+            {polygon.title}
+          </p>
+          <p className="text-[10px] text-gray-400">
+            {categoryLabel}
+            {polygon.source ? ` · ${polygon.source}` : ""}
+          </p>
+        </div>
+      </div>
+
+      <button
+        onClick={() => onRemovePolygon?.(polygon.id)}
+        className="p-1 rounded hover:bg-red-100 transition-colors flex-shrink-0"
+        title="Remove Polygon"
+      >
+        <Trash2 className="w-3.5 h-3.5 text-red-400 hover:text-red-600" />
+      </button>
+    </div>
+  );
+})}
               </div>
             )}
           </div>
@@ -260,35 +325,7 @@ const orphanNotes   = notes.filter(n => !n.parent_pin_id || !eventIds.has(n.pare
         </div>
       )}
 
-            {/* -- Range overlays (species polygons) -- */}
-      {polygons.length > 0 && (
-        <div className="mt-2 pt-2 border-t border-gray-100">
-          <p className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider px-1 mb-1">
-            Range Overlays
-          </p>
-          <div className="flex flex-col gap-0.5">
-            {polygons.map(poly => (
-              <div key={poly.id}
-                className="flex items-center justify-between px-2 py-1 rounded-lg hover:bg-gray-50 transition-colors">
-                <div className="flex items-center gap-2 min-w-0">
-                  <div className="w-2.5 h-2.5 rounded-full flex-shrink-0"
-                    style={{ backgroundColor: poly.color }} />
-                  <div className="flex-1 min-w-0">
-                    <p className="text-xs font-medium text-gray-700 truncate">{poly.title}</p>
-                    <p className="text-[10px] text-gray-400 uppercase">{poly.source} range</p>
-                  </div>
-                </div>
-                <button
-                  onClick={() => onRemovePolygon?.(poly.id)}
-                  className="p-1 rounded hover:bg-red-100 transition-colors flex-shrink-0"
-                  title="Remove overlay">
-                  <Trash2 className="w-3 h-3 text-gray-300 hover:text-red-400" />
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+
 
             {/* ── Weather tracks ── */}
       {Object.keys(weatherTracks).length > 0 && (

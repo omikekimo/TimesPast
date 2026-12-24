@@ -525,7 +525,7 @@ pendingLocationPin,
   <DraggablePanel initialPosition={{ x: 24, y: 350 }} dragHandleClassName="drag-handle">
     <ArtificialAgentsSearch
       onSearch={handlers.handleArtificialAgentSearch}
-      onConceptSearch={handlers.handleArtificialAgentSearch}
+
       onProfile={handlers.handleArtificialAgentProfile}
 
       onStatements={handlers.handleArtificialAgentStatements}
@@ -591,7 +591,7 @@ pendingLocationPin,
             })}
             onSelectNote={(note) => setQueryResults({ rows: note.rows, entityLabel: note.entity_label })}
             onImportNotes={handlers.handleImportNotes}
-            polygons={activeLayers.includes('livingEntities') ? polygons : []}
+            polygons={polygons.filter(polygon => activeLayers.includes(polygon.layer))}
             onRemovePolygon={handlers.handleRemovePolygon}
             weatherTracks={weatherTrackCache}
             onWeatherTrackRemove={handlers.handleWeatherTrackRemove}

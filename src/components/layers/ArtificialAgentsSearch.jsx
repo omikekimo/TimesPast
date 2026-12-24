@@ -5,12 +5,12 @@ import { Bot, Search, Loader2, BookOpen, LayoutList, Grab, X } from "lucide-reac
 import { motion } from "framer-motion";
 import { resolveTextToEntities } from "@/lib/wikidataUtils";
 
-const SEARCH_MODE = { ENTITY: 'entity', BREAKTHROUGH: 'breakthrough' };
+
 const PANEL_STATE = { IDLE: 'idle', RESOLVING: 'resolving', DISAMBIGUATING: 'disambiguating' };
 
-export default function ArtificialAgentsSearch({ onSearch, onConceptSearch, onProfile, onStatements, isSearching, onClose }) {
+export default function ArtificialAgentsSearch({ onSearch, onProfile, onStatements, isSearching, onClose }) {
   const [inputText, setInputText]         = useState('');
-  const [searchMode, setSearchMode]       = useState(SEARCH_MODE.ENTITY);
+
   const [panelState, setPanelState]       = useState(PANEL_STATE.IDLE);
   const [candidates, setCandidates]       = useState([]);
   const [pendingAction, setPendingAction] = useState(null);
@@ -37,17 +37,21 @@ export default function ArtificialAgentsSearch({ onSearch, onConceptSearch, onPr
 
   const fireAction = (candidate, actionOverride) => {
     const action = actionOverride ?? pendingAction;
+
     setPanelState(PANEL_STATE.IDLE);
     setCandidates([]);
+
     if (action === 'search') {
-      if (searchMode === SEARCH_MODE.BREAKTHROUGH && onConceptSearch) {
-        onConceptSearch(candidate.qid, candidate.label);
-      } else {
-        onSearch(candidate.qid, candidate.label, { depth: searchDepth });
-      }
+      onSearch(candidate.qid, candidate.label, { depth: searchDepth });
     }
-    if (action === 'profile') onProfile?.(candidate.qid, candidate.label, { useWikidata, useRdap });
-    if (action === 'statements') onStatements?.(candidate.qid, candidate.label);
+
+    if (action === 'profile') {
+      onProfile?.(candidate.qid, candidate.label, { useWikidata, useRdap });
+    }
+
+    if (action === 'statements') {
+      onStatements?.(candidate.qid, candidate.label);
+    }
   };
 
   return (
@@ -77,80 +81,74 @@ export default function ArtificialAgentsSearch({ onSearch, onConceptSearch, onPr
             <div className="space-y-3">
 
               {/* Blue info box */}
+                            {/* Search information */}
               <div className="bg-blue-50 dark:bg-blue-900/30 rounded-lg p-3">
                 <p className="text-xs text-blue-700 dark:text-blue-300">
-                  <strong>Entity</strong> — a specific agent: AI, virus, bot or automaton.{' '}
-                  <strong>Breakthrough</strong> — a technological first: first broadcast, first transmission, first connection.
+                  Search for a specific artificial agent, such as an AI system,
+                  virus, bot or automaton. TimesPast uses its historical dates,
+                  geographical information and related Wikidata entities to
+                  build a timeline.
                 </p>
               </div>
 
-              {/* Mode selector */}
-              <div className="flex rounded-lg bg-gray-100 p-0.5 gap-0.5">
-                <button
-                  onClick={() => setSearchMode(SEARCH_MODE.ENTITY)}
-                  className={`flex-1 text-xs font-medium py-1.5 rounded-md transition-colors ${
-                    searchMode === SEARCH_MODE.ENTITY
-                      ? 'bg-white text-sky-700 shadow-sm'
-                      : 'text-gray-500 hover:text-gray-700'
-                  }`}
-                >
-                  Entity
-                </button>
-                <button
-                  onClick={() => setSearchMode(SEARCH_MODE.BREAKTHROUGH)}
-                  className={`flex-1 text-xs font-medium py-1.5 rounded-md transition-colors ${
-                    searchMode === SEARCH_MODE.BREAKTHROUGH
-                      ? 'bg-white text-sky-700 shadow-sm'
-                      : 'text-gray-500 hover:text-gray-700'
-                  }`}
-                >
-                  Breakthrough
-                </button>
-              </div>
 
-                          {/* Source checkboxes + depth — Entity mode only */}
-              {searchMode === SEARCH_MODE.ENTITY && (
-                <div className="flex items-center justify-between px-1">
-                  <div className="flex gap-3">
-                    <label className="flex items-center gap-1.5 text-xs text-gray-600 cursor-pointer select-none">
-                      <input type="checkbox" checked={useWikidata} onChange={e => setUseWikidata(e.target.checked)} className="accent-sky-600" />
-                      Wikidata
-                    </label>
-                    <label className="flex items-center gap-1.5 text-xs text-gray-600 cursor-pointer select-none">
-                      <input type="checkbox" checked={useRdap} onChange={e => setUseRdap(e.target.checked)} className="accent-sky-600" />
-                      RDAP
-                    </label>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[11px] text-gray-400 select-none">Depth</span>
-                    <div className="flex bg-gray-100 rounded p-0.5 gap-0.5">
-                      {[1, 2, 3].map(d => (
-                        <button
-                          key={d}
-                          onClick={() => setSearchDepth(d)}
-                          className={`w-5 h-5 text-xs font-medium rounded transition-colors ${
-                            searchDepth === d
-                              ? 'bg-white text-sky-700 shadow-sm'
-                              : 'text-gray-500 hover:text-gray-700'
-                          }`}
-                        >
-                          {d}
-                        </button>
-                      ))}
-                    </div>
+
+                            {/* Profile sources and graph-walk depth */}
+              <div className="flex items-center justify-between px-1">
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] text-gray-400 select-none">
+                    Profile
+                  </span>
+
+                  <label className="flex items-center gap-1.5 text-xs text-gray-600 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={useWikidata}
+                      onChange={e => setUseWikidata(e.target.checked)}
+                      className="accent-sky-600"
+                    />
+                    Wikidata
+                  </label>
+
+                  <label className="flex items-center gap-1.5 text-xs text-gray-600 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={useRdap}
+                      onChange={e => setUseRdap(e.target.checked)}
+                      className="accent-sky-600"
+                    />
+                    RDAP
+                  </label>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] text-gray-400 select-none">
+                    Depth
+                  </span>
+
+                  <div className="flex bg-gray-100 rounded p-0.5 gap-0.5">
+                    {[1, 2, 3].map(d => (
+                      <button
+                        key={d}
+                        onClick={() => setSearchDepth(d)}
+                        className={`w-5 h-5 text-xs font-medium rounded transition-colors ${
+                          searchDepth === d
+                            ? 'bg-white text-sky-700 shadow-sm'
+                            : 'text-gray-500 hover:text-gray-700'
+                        }`}
+                      >
+                        {d}
+                      </button>
+                    ))}
                   </div>
                 </div>
-              )}
+              </div>
 
               {/* Search input */}
               <div className="relative">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 w-4 h-4" />
                 <Input
-                  placeholder={
-                    searchMode === SEARCH_MODE.ENTITY
-                      ? 'e.g., ENIAC, Stuxnet, Deep Blue'
-                      : 'e.g., first radio broadcast, ARPANET'
-                  }
+                  placeholder="e.g., ENIAC, Stuxnet, Deep Blue"
                   value={inputText}
                   onChange={(e) => setInputText(e.target.value)}
                   onKeyDown={(e) => { if (e.key === 'Enter') resolveAndRoute('search'); }}
@@ -170,7 +168,7 @@ export default function ArtificialAgentsSearch({ onSearch, onConceptSearch, onPr
                     ? <Loader2 className="w-3 h-3 animate-spin" />
                     : <Search className="w-4 h-4" />
                   }
-                  {searchMode === SEARCH_MODE.ENTITY ? 'Search' : 'Find Firsts'}
+                  Search
                 </button>
                                 <button
                   onClick={() => resolveAndRoute('profile')}

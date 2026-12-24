@@ -27,6 +27,7 @@ import {
   buildPeopleTimelinePins,
   fetchPeopleProfile,
   buildEventPinDrafts,
+    buildPhenomenaPinDrafts,
   buildOrgSearchPins,
   fetchEntityProfile,
   ORG_PROFILE_PROPS,
@@ -741,8 +742,30 @@ export function useMapHandlers({
         )
       );
 
-      if (importedPins.length > 0) {
+            if (importedPins.length > 0) {
         setEvents(prev => [...prev, ...importedPins]);
+
+        // Expand the timeline window to include newly imported Pins.
+        // Existing boundaries are preserved wherever possible.
+        let importedStart = Infinity;
+        let importedEnd = -Infinity;
+
+        for (const pin of importedPins) {
+          if (!Number.isInteger(pin.year)) continue;
+
+          importedStart = Math.min(importedStart, pin.year);
+          importedEnd = Math.max(importedEnd, pin.year);
+        }
+
+        if (
+          Number.isFinite(importedStart) &&
+          Number.isFinite(importedEnd)
+        ) {
+          setTimeRange(previousRange => ({
+            start: Math.min(previousRange.start, importedStart),
+            end: Math.max(previousRange.end, importedEnd),
+          }));
+        }
       }
 
       const newGroupCount = suppliedGroups.filter(group =>
@@ -770,7 +793,7 @@ export function useMapHandlers({
         failed: true,
       };
     }
-  }, [events, groups, setEvents, setGroups, con]);
+  }, [events, groups, setEvents, setGroups, setTimeRange, con]);
 
 
   // ── Layout switch ─────────────────────────────────────────────────────────
@@ -1902,111 +1925,186 @@ const handleOrgProfile = useCallback(async (qid, label) => {
     con?.log(`[livingEntities] removed polygon overlay: ${polygonId}`);
   }, [setPolygons, con]);
 
-    // ── Artificial agents — entity search ────────────────────────────────────
+     // ── Artificial agents — entity search ─────────────────────────────────────
 
-    const handleArtificialAgentSearch = useCallback(async (qid, label, { depth = 2 } = {}) => {
+  const handleArtificialAgentSearch = useCallback(async (
+    qid,
+    label,
+    { depth = 2 } = {}
+  ) => {
     if (!qid) return;
+
+    // Do not interrupt an unfinished manual location sequence.
+    if (pendingLocationPin?.type === 'pin-location-queue') {
+      con?.warn(
+        '[artificialAgents] finish the current location queue before starting another search'
+      );
+      return;
+    }
+
     setIsSearching(true);
-    con?.log(`[artificialAgents] entity: "${label}" (${qid}) depth:${depth}`);
+    con?.log(
+      `[artificialAgents] entity: "${label}" (${qid}) depth:${depth}`
+    );
+
     try {
-      const { pins, agentName, wikipediaUrl, locationResolved, inceptionYear } =
-        await buildArtificialAgentPins(qid, label, { con });
+      const {
+        pins,
+        agentName,
+        wikipediaUrl,
+        locationResolved,
+        inceptionYear,
+      } = await buildArtificialAgentPins(qid, label, { con });
 
-      const { groupId, groupColor } = resolveGroupForSearch(label, groups);
+      let drafts = pins;
 
-      if (locationResolved && pins.length) {
-        // Direct location found — place pins normally
-              const withIds = pins.map((p, i) => ({
-        ...p, id: `ap_${qid}_${Date.now()}_${i}`,
-          search_group: groupId, search_color: groupColor, search_query: label,
-        }));
-        setEvents(prev => [...prev, ...withIds]);
-        setGroups(prev => prev.find(g => g.id === groupId) ? prev : [...prev, { id: groupId, name: label, color: groupColor }]);
-        con?.success(`[artificialAgents] added ${withIds.length} direct pin(s) for "${agentName}"`);
-        setIsSearching(false);
+      // If the agent has no direct geographical location, explore its
+      // Wikidata relationships for associated located entities.
+      if (!locationResolved) {
+        const baseYear = Number.isInteger(inceptionYear)
+          ? inceptionYear
+          : new Date().getFullYear();
+
+        con?.log(
+          `[artificialAgents] no direct location for "${agentName}" — ` +
+          `starting graph walk (depth ${depth})`
+        );
+
+        const deepPins = await resolveDeepLocationPins(
+          qid,
+          agentName,
+          baseYear,
+          wikipediaUrl,
+          { con, maxDepth: depth }
+        );
+
+        if (deepPins.length > 0) {
+          drafts = deepPins;
+
+          con?.log(
+            `[artificialAgents] graph walk found ${deepPins.length} located relationship(s)`
+          );
+        } else if (drafts.length === 0) {
+          // No dates, direct location or graph locations were found.
+          // Retain the agent as an undated presence Pin and let the user
+          // choose its geographical location.
+          drafts = [{
+            title: agentName,
+            description: `${agentName} — location unknown.`,
+            year: baseYear,
+            date: null,
+            latitude: null,
+            longitude: null,
+            category: 'artificialAgents',
+            significance: 'national',
+            source: 'Wikidata SPARQL',
+            links: wikipediaUrl
+              ? [{ label: 'Wikipedia', url: wikipediaUrl }]
+              : [],
+          }];
+        }
+      }
+
+      if (drafts.length === 0) {
+        con?.warn(
+          `[artificialAgents] no usable Pin data found for "${agentName}"`
+        );
         return;
       }
 
-      // No direct location — walk the Wikidata graph up to the requested depth
-      con?.log(`[artificialAgents] no direct location for "${agentName}" — starting graph walk (depth ${depth})`);
-      const baseYear = inceptionYear || new Date().getFullYear();
-      const deepPins = await resolveDeepLocationPins(
-        qid, agentName, baseYear, groupId, groupColor, wikipediaUrl,
-        { con, maxDepth: depth }
+      // Resolve the application Group.
+      const { groupId, group } = resolveGroupForSearch(
+        agentName,
+        groups
       );
 
-      if (deepPins.length) {
-              const withIds = deepPins.map((p, i) => ({
-        ...p, id: `ap_${qid}_deep_${Date.now()}_${i}`,
-          search_group: groupId, search_color: groupColor, search_query: label,
-        }));
-        setEvents(prev => [...prev, ...withIds]);
-        setGroups(prev => prev.find(g => g.id === groupId) ? prev : [...prev, { id: groupId, name: label, color: groupColor }]);
-        con?.success(`[artificialAgents] placed ${deepPins.length} graph-walk pin(s) for "${agentName}"`);
-        setIsSearching(false);
-        return;
-      }
-
-      // Graph walk also found nothing — prompt user to pick a spot
-      con?.warn(`[artificialAgents] graph walk exhausted for "${agentName}" — prompting user to pick location`);
-      const basePin = {
-        title: agentName, description: `${agentName} — location unknown.`,
-        year: baseYear, date: null, latitude: 0, longitude: 0,
-        category: 'artificialAgents', significance: 'national',
-        source: 'Wikidata SPARQL', wikipedia_url: wikipediaUrl,
-      };
-      const templatePins = [basePin].map((p, i) => ({
-        ...p, id: `agent_${groupId}_${i}`,
-        search_group: groupId, search_color: groupColor, search_query: label,
-      }));
-      setPendingLocationPin({ pins: templatePins, groupId, groupColor, agentName });
-      setPickingLocation({ active: true, lat: null, lng: null });
-
-    } catch (err) {
-      con?.error(`[artificialAgents] entity search failed: ${err.message}`);
-    }
-    setIsSearching(false);
-  }, [setEvents, setGroups, setIsSearching, setPickingLocation, setPendingLocationPin, groups, con]);
-
-  // ── Artificial agents — breakthrough / technological first search ─────────
-
-  const handleArtificialAgentConceptSearch = useCallback(async (qid, label) => {
-    if (!qid) return;
-    setIsSearching(true);
-    con?.log(`[artificialAgents] breakthrough: "${label}" (${qid})`);
-    try {
-      const [eventData, wikipediaUrl] = await Promise.all([
-        fetchEventData(qid, { con }),
-        resolveWikipediaUrl(qid, { con }),
-      ]);
-      if (!eventData) {
-        con?.warn(`[artificialAgents] no event data for breakthrough "${label}"`);
-        setIsSearching(false);
-        return;
-      }
-      const { groupId, groupColor } = resolveGroupForSearch(label, groups);
-      const rawPins = buildEventPins(eventData, label, groupId, groupColor, wikipediaUrl, 'artificialAgents');
-      if (!rawPins.length) {
-        con?.warn(`[artificialAgents] no pins built for breakthrough "${label}"`);
-        setIsSearching(false);
-        return;
-      }
-      const withIds = rawPins.map((p, i) => ({
-        ...p,
-        id: `agent_concept_${groupId}_${i}`,
-      }));
-      setEvents(prev => [...prev, ...withIds]);
-      setGroups(prev =>
-        prev.find(g => g.id === groupId)
-          ? prev
-          : [...prev, { id: groupId, name: label, color: groupColor }]
+      // Finalise all Pins through the shared canonical pipeline.
+      const preparation = preparePinDrafts(
+        drafts,
+        {
+          existingPins: events,
+          groupId,
+          sourceQuery: label,
+          idPrefix: 'agents',
+          chooseUnresolvedLocation: requestPinLocationDecision,
+        }
       );
-      con?.success(`[artificialAgents] added ${withIds.length} breakthrough pin(s) for "${label}"`);
+
+      const manualLocationQueue = preparation.pendingDrafts.map(draft => ({
+        draft,
+        groupId,
+        sourceQuery: label,
+        idPrefix: 'agents',
+      }));
+
+      // Commit located and automatically resolved Pins.
+      if (preparation.pins.length > 0) {
+        setEvents(prev => [...prev, ...preparation.pins]);
+      }
+
+      // Register the Group once, even if some Pins need manual locations.
+      setGroups(prev => addGroupIfMissing(prev, group));
+
+      // Report automatic location resolutions.
+      for (const resolution of preparation.resolutions) {
+        if (resolution.location_status === 'origin_fallback') {
+          con?.warn(
+            `[artificialAgents] "${resolution.title}" placed at 0°, 0° ` +
+            `because no Group location was available`
+          );
+        } else if (resolution.location_status === 'group_fallback') {
+          con?.log(
+            `[artificialAgents] "${resolution.title}" inherited the location ` +
+            `of Pin ${resolution.fallbackPinId}`
+          );
+        }
+      }
+
+      // Begin sequential manual placement for unresolved Pins.
+      if (manualLocationQueue.length > 0) {
+        setPendingLocationPin({
+          type: 'pin-location-queue',
+          queue: manualLocationQueue,
+        });
+
+        setPickingLocation({
+          active: true,
+          lat: null,
+          lng: null,
+        });
+
+        con?.log(
+          `[artificialAgents] ${manualLocationQueue.length} Pin(s) awaiting manual locations`
+        );
+      }
+
+      con?.success(
+        `[artificialAgents] prepared ${
+          preparation.pins.length + manualLocationQueue.length
+        } Pin(s) for "${agentName}"`
+      );
+
     } catch (err) {
-      con?.error(`[artificialAgents] breakthrough search failed: ${err.message}`);
+      con?.error(
+        `[artificialAgents] entity search failed: ${err.message}`
+      );
+      con?.error(err.stack || '');
+    } finally {
+      setIsSearching(false);
     }
-    setIsSearching(false);
-  }, [setEvents, setGroups, setIsSearching, groups, con]);
+  }, [
+    events,
+    groups,
+    pendingLocationPin,
+    setEvents,
+    setGroups,
+    setIsSearching,
+    setPendingLocationPin,
+    setPickingLocation,
+    con,
+  ]);
+
+
 
   // ── Artificial agents — profile viewer ───────────────────────────────────
 
@@ -2048,163 +2146,304 @@ const handleOrgProfile = useCallback(async (qid, label) => {
     });
   }, [setProfileData, con]);
 
-        // ── Phenomena — single dated pin ──────────────────────────────────────────
+    // ── Phenomena — single Pin search ─────────────────────────────────────────
 
   const handlePhenomenaSearch = useCallback(async (qid, label) => {
     if (!qid) return;
+
+    if (pendingLocationPin?.type === 'pin-location-queue') {
+      con?.warn(
+        '[phenomena] finish the current location queue before starting another search'
+      );
+      return;
+    }
+
     setIsSearching(true);
     con?.log(`[phenomena] searching: ${label} (${qid})`);
+
     try {
+      // Retrieve dates and geographical information.
       const eventData = await fetchEventData(qid, { con });
+
       if (!eventData) {
         con?.warn(`[phenomena] no data returned for "${label}"`);
-        setIsSearching(false);
         return;
       }
 
-      const { groupId, groupColor } = resolveGroupForSearch(label, groups);
       const wikipediaUrl = await resolveWikipediaUrl(qid, { con });
-      const { lat, lng, locationLabel, startDate, endDate, pointInTime } = eventData;
 
-      const makePhenomenaPin = (dateRaw, titleSuffix, descSuffix) => {
-        if (!dateRaw) return null;
-        const datePart = parseSparqlDate(dateRaw);
-        const year     = datePartToYear(datePart);
-        if (!year) return null;
-        return {
-          title:        titleSuffix ? `${label} — ${titleSuffix}` : label,
-          description:  `${label}${descSuffix}${locationLabel ? ` at ${locationLabel}` : ''}.`,
-          year,
-          date:         { start: datePart, end: null },
-          latitude:     lat  ?? 0,
-          longitude:    lng  ?? 0,
-          category:     'phenomena',
-          significance: 'global',
-          source:       'Wikidata SPARQL',
-          wikipedia_url: wikipediaUrl || '',
-        };
-      };
+      // Construct clean Phenomena Pin drafts.
+      const drafts = buildPhenomenaPinDrafts(
+        eventData,
+        label,
+        wikipediaUrl
+      );
 
-      const rawPins = [];
-      if (pointInTime && !startDate && !endDate) {
-        const p = makePhenomenaPin(pointInTime, null, '');
-        if (p) rawPins.push(p);
-      } else {
-        const pStart = makePhenomenaPin(startDate, 'Start', ' — Start');
-        if (pStart) rawPins.push(pStart);
-        const pEnd = makePhenomenaPin(endDate, 'End', ' — End');
-        if (pEnd) rawPins.push(pEnd);
+      if (drafts.length === 0) {
+        con?.warn(
+          `[phenomena] no usable location or date found for "${label}" — ` +
+          `try Custom Query`
+        );
+        return;
       }
 
-          // Fallback: if we have coords but couldn't resolve any date, still place the pin
-    if (rawPins.length === 0 && lat != null && lng != null) {
-      rawPins.push({
-        title:        label,
-        description:  `${label}${locationLabel ? ` at ${locationLabel}` : ''}. (Date could not be determined — please verify.)`,
-        year:         new Date().getFullYear(),
-        date:         { start: null, end: null },
-        latitude:     lat,
-        longitude:    lng,
-        category:     'phenomena',
-        significance: 'global',
-        source:       'Wikidata SPARQL',
-        wikipedia_url: wikipediaUrl || '',
-      });
-      con?.warn(`[phenomena] no date found for "${label}" — pin placed with current year as placeholder; correct it via pin editor`);
-    }
+      if (drafts.some(draft => draft.date === null)) {
+        con?.warn(
+          `[phenomena] no date found for "${label}" — ` +
+          `a current-year placeholder was used; correct it via the Pin editor`
+        );
+      }
 
-      const withIds = rawPins.map((p, i) => ({
-        ...p,
-        id:           `phenom_${groupId}_${i}`,
-        search_group: groupId,
-        search_color: groupColor,
-        search_query: label,
+      // Resolve the application Group.
+      const { groupId, group } = resolveGroupForSearch(
+        label,
+        groups
+      );
+
+      // Construct canonical Pins and identify those needing manual placement.
+      const preparation = preparePinDrafts(
+        drafts,
+        {
+          existingPins: events,
+          groupId,
+          sourceQuery: label,
+          idPrefix: 'phenomena',
+          chooseUnresolvedLocation: requestPinLocationDecision,
+        }
+      );
+
+      const manualLocationQueue = preparation.pendingDrafts.map(draft => ({
+        draft,
+        groupId,
+        sourceQuery: label,
+        idPrefix: 'phenomena',
       }));
 
-      if (withIds.length > 0) {
-        setEvents(prev => [...prev, ...withIds]);
-        setGroups(prev =>
-          prev.find(g => g.id === groupId)
-            ? prev
-            : [...prev, { id: groupId, name: label, color: groupColor }]
-        );
-        con?.success(`[phenomena] added ${withIds.length} pin(s) for "${label}"`);
-      } else {
-        con?.warn(`[phenomena] no location or date found for  "${label}" — try Custom Query`);
+      // Commit Pins whose locations have been resolved.
+      if (preparation.pins.length > 0) {
+        setEvents(prev => [...prev, ...preparation.pins]);
       }
+
+      // Register the Group.
+      setGroups(prev => addGroupIfMissing(prev, group));
+
+      // Report automatic location resolutions.
+      for (const resolution of preparation.resolutions) {
+        if (resolution.location_status === 'origin_fallback') {
+          con?.warn(
+            `[phenomena] "${resolution.title}" placed at 0°, 0° ` +
+            `because no Group location was available`
+          );
+        } else if (resolution.location_status === 'group_fallback') {
+          con?.log(
+            `[phenomena] "${resolution.title}" inherited the location ` +
+            `of Pin ${resolution.fallbackPinId}`
+          );
+        }
+      }
+
+      // Start sequential manual placement where required.
+      if (manualLocationQueue.length > 0) {
+        setPendingLocationPin({
+          type: 'pin-location-queue',
+          queue: manualLocationQueue,
+        });
+
+        setPickingLocation({
+          active: true,
+          lat: null,
+          lng: null,
+        });
+
+        con?.log(
+          `[phenomena] ${manualLocationQueue.length} Pin(s) awaiting manual locations`
+        );
+      }
+
+      con?.success(
+        `[phenomena] prepared ${
+          preparation.pins.length + manualLocationQueue.length
+        } Pin(s) for "${label}"`
+      );
+
     } catch (err) {
       con?.error(`[phenomena] search failed: ${err.message}`);
+      con?.error(err.stack || '');
+    } finally {
+      setIsSearching(false);
     }
-    setIsSearching(false);
-  }, [setEvents, setGroups, setIsSearching, groups, con]);
+  }, [
+    events,
+    groups,
+    pendingLocationPin,
+    setEvents,
+    setGroups,
+    setIsSearching,
+    setPendingLocationPin,
+    setPickingLocation,
+    con,
+  ]);
 
-  // ── Phenomena — spread (point cloud + convex hull polygon) ────────────────
+    // ── Phenomena — spread (point cloud + convex hull Polygon) ────────────────
 
   const handlePhenomenaSpread = useCallback(async (qid, label) => {
     if (!qid) return;
+
+    // Do not interrupt an unfinished manual location sequence.
+    if (pendingLocationPin?.type === 'pin-location-queue') {
+      con?.warn(
+        '[phenomena] finish the current location queue before starting another search'
+      );
+      return;
+    }
+
     setIsSearching(true);
     con?.log(`[phenomena] spread: "${label}" (${qid})`);
+
     try {
-      // Get sub-event pins and the main phenomenon location in parallel
+      // Retrieve the sub-event locations and main phenomenon information.
       const [spreadResult, eventData] = await Promise.all([
         buildPhenomenaSpreadPins(qid, label, { con }),
         fetchEventData(qid, { con }),
       ]);
 
-      const { pins: spreadPins, phenomenonName, wikipediaUrl } = spreadResult;
-      const { groupId, groupColor } = resolveGroupForSearch(label, groups);
-      const allPins = [...spreadPins];
+      const {
+        pins: spreadPins = [],
+        phenomenonName = label,
+        wikipediaUrl = null,
+      } = spreadResult || {};
 
-      // Prepend anchor pin if the main phenomenon has coordinates
-      if (eventData?.lat != null && eventData?.lng != null) {
-        const anchorRaw    = eventData.pointInTime || eventData.startDate;
-        const anchorPart   = anchorRaw ? parseSparqlDate(anchorRaw) : null;
-        const anchorYear   = anchorPart ? datePartToYear(anchorPart) : new Date().getFullYear();
-        allPins.unshift({
-          title:        `${phenomenonName || label}`,
-          description:  `${phenomenonName || label}${eventData.locationLabel ? ` at ${eventData.locationLabel}` : ''}.`,
-          year:         anchorYear,
-          date:         { start: anchorPart, end: null },
-          latitude:     eventData.lat,
-          longitude:    eventData.lng,
-          category:     'phenomena',
+      // Start with the sub-event Pin drafts.
+      const drafts = [...spreadPins];
+
+      // Add the main phenomenon as an anchor Pin when it has a valid
+      // geographical location.
+      if (hasValidCoordinatePair(eventData?.lat, eventData?.lng)) {
+        const anchorRaw =
+          eventData.pointInTime ||
+          eventData.startDate ||
+          null;
+
+        const anchorDate = anchorRaw
+          ? parseSparqlDate(anchorRaw)
+          : null;
+
+        const anchorYear = anchorDate
+          ? datePartToYear(anchorDate)
+          : new Date().getFullYear();
+
+        drafts.unshift({
+          title: phenomenonName,
+          description:
+            `${phenomenonName}` +
+            `${eventData.locationLabel ? ` at ${eventData.locationLabel}` : ''}.`,
+          year: anchorYear,
+          date: anchorDate
+            ? { start: anchorDate, end: null }
+            : null,
+          latitude: eventData.lat,
+          longitude: eventData.lng,
+          category: 'phenomena',
           significance: 'global',
-          source:       'Wikidata SPARQL',
-          wikipedia_url: wikipediaUrl || '',
+          source: 'Wikidata SPARQL',
+          links: wikipediaUrl
+            ? [{ label: 'Wikipedia', url: wikipediaUrl }]
+            : [],
         });
       }
 
-      if (!allPins.length) {
+      if (drafts.length === 0) {
         con?.warn(`[phenomena] no spread data found for "${label}"`);
-        setIsSearching(false);
         return;
       }
 
-      // Stamp group fields and IDs
-      const withIds = allPins.map((p, i) => ({
-        ...p,
-        id:           `phenom_${groupId}_${Date.now()}_${i}`,
-        search_group: groupId,
-        search_color: groupColor,
-        search_query: label,
+      // Resolve one Group for both the Pins and the Polygon.
+      const { groupId, group } = resolveGroupForSearch(
+        label,
+        groups
+      );
+
+      // Finalise every Pin through the shared canonical pipeline.
+      const preparation = preparePinDrafts(
+        drafts,
+        {
+          existingPins: events,
+          groupId,
+          sourceQuery: label,
+          idPrefix: 'phenomena',
+          chooseUnresolvedLocation: requestPinLocationDecision,
+        }
+      );
+
+      const manualLocationQueue = preparation.pendingDrafts.map(draft => ({
+        draft,
+        groupId,
+        sourceQuery: label,
+        idPrefix: 'phenomena',
       }));
 
-      setEvents(prev => [...prev, ...withIds]);
-      setGroups(prev =>
-        prev.find(g => g.id === groupId)
-          ? prev
-          : [...prev, { id: groupId, name: phenomenonName || label, color: groupColor }]
-      );
-      con?.success(`[phenomena] added ${withIds.length} pin(s) for "${label}"`);
+      // Commit Pins whose locations are already resolved.
+      if (preparation.pins.length > 0) {
+        setEvents(prev => [...prev, ...preparation.pins]);
+      }
 
-      // Compute convex hull polygon from the pin locations
-      const latLngPoints = withIds
-        .filter(p => p.latitude !== 0 || p.longitude !== 0)
-        .map(p => ({ lat: p.latitude, lng: p.longitude }));
+      // Register the Group once.
+      setGroups(prev => addGroupIfMissing(prev, group));
+
+      // Report automatic location resolutions.
+      for (const resolution of preparation.resolutions) {
+        if (resolution.location_status === 'origin_fallback') {
+          con?.warn(
+            `[phenomena] "${resolution.title}" placed at 0°, 0° ` +
+            `because no Group location was available`
+          );
+        } else if (resolution.location_status === 'group_fallback') {
+          con?.log(
+            `[phenomena] "${resolution.title}" inherited the location ` +
+            `of Pin ${resolution.fallbackPinId}`
+          );
+        }
+      }
+
+      // Start sequential manual placement if any locations remain unresolved.
+      if (manualLocationQueue.length > 0) {
+        setPendingLocationPin({
+          type: 'pin-location-queue',
+          queue: manualLocationQueue,
+        });
+
+        setPickingLocation({
+          active: true,
+          lat: null,
+          lng: null,
+        });
+
+        con?.log(
+          `[phenomena] ${manualLocationQueue.length} Pin(s) awaiting manual locations`
+        );
+      }
+
+      con?.success(
+        `[phenomena] prepared ${
+          preparation.pins.length + manualLocationQueue.length
+        } Pin(s) for "${phenomenonName}"`
+      );
+
+      // Compute the convex hull from the original geographical data.
+      // Do not use Group-fallback coordinates to distort the spread area.
+      // Zero latitude and longitude are both valid coordinates.
+      const latLngPoints = drafts
+        .filter(draft =>
+          hasValidCoordinatePair(draft.latitude, draft.longitude)
+        )
+        .map(draft => ({
+          lat: draft.latitude,
+          lng: draft.longitude,
+        }));
 
       const hull = computeConvexHull(latLngPoints);
 
-            if (hull) {
+      if (hull) {
         const hullGeoJson = {
           type: 'FeatureCollection',
           features: [{
@@ -2212,7 +2451,10 @@ const handleOrgProfile = useCallback(async (qid, label) => {
             geometry: {
               type: 'Polygon',
               coordinates: [
-                [...hull.map(([lat, lng]) => [lng, lat]), [hull[0][1], hull[0][0]]],
+                [
+                  ...hull.map(([lat, lng]) => [lng, lat]),
+                  [hull[0][1], hull[0][0]],
+                ],
               ],
             },
             properties: { name: label },
@@ -2237,19 +2479,34 @@ const handleOrgProfile = useCallback(async (qid, label) => {
         );
 
         setPolygons(prev => [...prev, polygon]);
+
         con?.success(
           `[phenomena] convex hull Polygon added (${hull.length} vertices)`
         );
       } else {
         con?.warn(
-          `[phenomena] not enough distinct points for a hull polygon (need ≥ 3)`
+          '[phenomena] not enough distinct points for a hull Polygon (need ≥ 3)'
         );
       }
+
     } catch (err) {
       con?.error(`[phenomena] spread failed: ${err.message}`);
+      con?.error(err.stack || '');
+    } finally {
+      setIsSearching(false);
     }
-    setIsSearching(false);
-  }, [setEvents, setGroups, setPolygons, setIsSearching, groups, con]);
+  }, [
+    events,
+    groups,
+    pendingLocationPin,
+    setEvents,
+    setGroups,
+    setPolygons,
+    setIsSearching,
+    setPendingLocationPin,
+    setPickingLocation,
+    con,
+  ]);
 
     // ── Weather — named event pin (Wikidata) ──────────────────────────────────
 
@@ -2619,7 +2876,7 @@ const handleOrgProfile = useCallback(async (qid, label) => {
     handleWeatherTrack,
     handleWeatherLocation,
     handleArtificialAgentSearch,
-    handleArtificialAgentConceptSearch,
+
     handleArtificialAgentProfile,
     handleArtificialAgentStatements,
     handleWeatherTrackSetup,

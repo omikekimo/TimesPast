@@ -170,7 +170,7 @@ export default function MobileDrawer({
               <DrawerSection title="Artificial Agents Search">
                 <ArtificialAgentsSearch
                   onSearch={onArtificialAgentSearch}
-                  onConceptSearch={onArtificialAgentSearch}
+
                   onProfile={() => {}}
                   onStatements={() => {}}
                   isSearching={isSearching}

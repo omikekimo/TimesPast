@@ -257,7 +257,10 @@ export async function batchResolveCoordinates(qids, { con } = {}) {
 // ── BFS graph walk — builds pins from related entities up to maxDepth ─────────
 // Each BFS level: parallel fetchEntityStatements + one batchResolveCoordinates.
 export async function resolveDeepLocationPins(
-  rootQid, agentName, baseYear, groupId, groupColor, wikipediaUrl,
+  rootQid,
+  agentName,
+  baseYear,
+  wikipediaUrl,
   { con, maxDepth = 2, maxWidthPerLevel = 10 } = {}
 ) {
   const visited = new Set([rootQid]);
@@ -302,14 +305,16 @@ export async function resolveDeepLocationPins(
         pins.push({
           title:        pinTitle,
           description:  `${agentName} is linked to ${stmt.valueLabel} via "${stmt.propLabel}".`,
-          year:         baseYear || new Date().getFullYear(),
+          year:         Number.isInteger(baseYear) ? baseYear : new Date().getFullYear(),
           date:         null,
           latitude:     coords.lat,
           longitude:    coords.lng,
           category:     'artificialAgents',
           significance: 'national',
           source:       'Wikidata SPARQL (deep)',
-          wikipedia_url: wikipediaUrl,
+          links: wikipediaUrl
+            ? [{ label: 'Wikipedia', url: wikipediaUrl }]
+            : [],
         });
         con?.log(`[wikidata:deep] ✓ depth ${depth}: "${stmt.propLabel}: ${stmt.valueLabel}"`);
         visited.add(stmt.valueQid);
@@ -1073,6 +1078,70 @@ export function buildEventPinDrafts(
 }
 
 
+// ── Phenomena Pin-draft builder ────────────────────────────────────────────────
+//
+// Uses the shared event-date builder, but applies Phenomena-specific
+// category and provenance.
+//
+// If Wikidata supplies a location but no date, retain the existing
+// behaviour of creating a current-year placeholder Pin.
+//
+// Missing coordinates remain null so pinUtils.js can resolve them.
+
+export function buildPhenomenaPinDrafts(
+  eventData,
+  label,
+  wikipediaUrl
+) {
+  if (!eventData) return [];
+
+  const drafts = buildEventPinDrafts(
+    eventData,
+    label,
+    wikipediaUrl,
+    'phenomena'
+  ).map(draft => ({
+    ...draft,
+    source: 'Wikidata SPARQL',
+  }));
+
+  if (drafts.length > 0) {
+    return drafts;
+  }
+
+  const { lat, lng, locationLabel } = eventData;
+
+  const hasCoordinates =
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180;
+
+  if (!hasCoordinates) {
+    return [];
+  }
+
+  return [{
+    title: label,
+    description:
+      `${label}${locationLabel ? ` at ${locationLabel}` : ''}. ` +
+      '(Date could not be determined — please verify.)',
+    year: new Date().getFullYear(),
+    date: null,
+    latitude: lat,
+    longitude: lng,
+    category: 'phenomena',
+    significance: 'global',
+    source: 'Wikidata SPARQL',
+    links: wikipediaUrl
+      ? [{ label: 'Wikipedia', url: wikipediaUrl }]
+      : [],
+  }];
+}
+
+
 // ── Organisation search ───────────────────────────────────────────────────────
 
 /**
@@ -1562,11 +1631,22 @@ export const ARTIFICIAL_AGENT_PROFILE_PROPS = [
   { id: 'P366',  label: 'Main use',             type: 'string' },
 ];
 
-// ── Artificial agent pin builder ──────────────────────────────────────────────
-// Fetches inception (P571) and dissolution (P576) dates.
-// Location fallback chain: P740 → P276 → P131 → P361 (part of, resolved) → P495
+
+// ── Artificial agent Pin-draft builder ────────────────────────────────────────
+//
+// Retrieves an agent's inception and dissolution dates, together with its
+// most useful geographical location.
+//
+// Location resolution:
+//   Inline coordinates: P740 → P276 → P131 → P17 → P495
+//   Entity resolution:  P740 → P276 → P131 → P361 → P17 → P495
+//
+// This function returns Pin drafts only.
+// It does not generate IDs, assign Groups or resolve missing locations.
+// Those responsibilities belong to pinUtils.js and the application handler.
+
 export async function buildArtificialAgentPins(qid, agentName, { con } = {}) {
-  con?.log(`[wikidata] building artificial agent pins for ${qid}…`);
+  con?.log(`[wikidata] building artificial agent Pin drafts for ${qid}…`);
 
   const sparqlQuery = `
     SELECT ?itemLabel ?wikipediaUrl ?inceptionDate ?endDate
@@ -1581,161 +1661,277 @@ export async function buildArtificialAgentPins(qid, agentName, { con } = {}) {
         ?article schema:about wd:${qid};
                  schema:isPartOf <https://en.wikipedia.org/>;
                  schema:name ?wikiTitle.
-        BIND(IRI(CONCAT("https://en.wikipedia.org/wiki/", ENCODE_FOR_URI(?wikiTitle))) AS ?wikipediaUrl)
+        BIND(
+          IRI(CONCAT(
+            "https://en.wikipedia.org/wiki/",
+            ENCODE_FOR_URI(?wikiTitle)
+          )) AS ?wikipediaUrl
+        )
       }
+
       OPTIONAL { wd:${qid} wdt:P571 ?inceptionDate . }
       OPTIONAL { wd:${qid} wdt:P576 ?endDate . }
+
       OPTIONAL {
         wd:${qid} wdt:P740 ?formationPlace .
         OPTIONAL { ?formationPlace wdt:P625 ?formationPlaceCoords . }
       }
+
       OPTIONAL {
         wd:${qid} wdt:P276 ?locationPlace .
         OPTIONAL { ?locationPlace wdt:P625 ?locationPlaceCoords . }
       }
+
       OPTIONAL {
         wd:${qid} wdt:P131 ?adminPlace .
         OPTIONAL { ?adminPlace wdt:P625 ?adminPlaceCoords . }
       }
-              OPTIONAL { wd:${qid} wdt:P361 ?partOfPlace . }
-        OPTIONAL {
-          wd:${qid} wdt:P17 ?directCountry .
-          OPTIONAL { ?directCountry wdt:P625 ?directCountryCoords . }
-        }
-        OPTIONAL {
-          wd:${qid} wdt:P495 ?countryPlace .
+
+      OPTIONAL { wd:${qid} wdt:P361 ?partOfPlace . }
+
+      OPTIONAL {
+        wd:${qid} wdt:P17 ?directCountry .
+        OPTIONAL { ?directCountry wdt:P625 ?directCountryCoords . }
+      }
+
+      OPTIONAL {
+        wd:${qid} wdt:P495 ?countryPlace .
         OPTIONAL { ?countryPlace wdt:P625 ?countryPlaceCoords . }
       }
-      SERVICE wikibase:label { bd:serviceParam wikibase:language "[AUTO_LANGUAGE],en". }
-    } LIMIT 1`;
 
-  const endpointUrl = `https://query.wikidata.org/sparql?query=${encodeURIComponent(sparqlQuery)}&format=json`;
-  const response = await fetch(endpointUrl, { headers: { Accept: 'application/sparql-results+json' } });
-  if (!response.ok) throw new Error(`SPARQL error: ${response.statusText}`);
-  const data    = await response.json();
-  const results = data.results.bindings;
-  if (!results.length) return { pins: [], agentName, wikipediaUrl: null };
+      SERVICE wikibase:label {
+        bd:serviceParam wikibase:language "[AUTO_LANGUAGE],en".
+      }
+    }
+    LIMIT 1`;
 
-  const row          = results[0];
+  const results = await runSparql(sparqlQuery, { con });
+
+  if (!results.length) {
+    return {
+      pins: [],
+      agentName,
+      wikipediaUrl: null,
+      locationResolved: false,
+      inceptionYear: null,
+    };
+  }
+
+  const row = results[0];
   const resolvedName = row.itemLabel?.value || agentName;
+
   const wikipediaUrl = row.wikipediaUrl?.value
     || `https://en.wikipedia.org/wiki/${encodeURIComponent(resolvedName)}`;
 
-  const parseCoordsString = (pointStr) => {
-    if (!pointStr) return null;
-    const parts = pointStr.replace('Point(', '').replace(')', '').split(' ');
-    const lng = parseFloat(parts[0]);
-    const lat = parseFloat(parts[1]);
-    if (isNaN(lat) || isNaN(lng)) return null;
-    return { lat, lng };
-  };
+  // Coordinates remain null until a real location has been resolved.
+  // In particular, 0°, 0° is a valid geographical location.
 
-  // ── Location resolution — cascade through properties in priority order ────
-  // Inline coords are tried first (fast, no extra round-trip).
-  // Entity resolution is the fallback when only a QID is returned.
-  // P361 (part of) is last before country — resolves the parent entity's coords.
-  let latitude = 0, longitude = 0, locationDescription = resolvedName;
+  let latitude = null;
+  let longitude = null;
+  let locationDescription = resolvedName;
+  let locationResolved = false;
 
-  const tryInline = (coordsValue, labelValue, description) => {
-    const c = parseCoordsString(coordsValue);
-    if (!c) return false;
-    latitude = c.lat; longitude = c.lng;
+  const tryInlineLocation = (coordsValue, labelValue, description) => {
+    const coords = parseCoordinate(coordsValue);
+
+    if (
+      !coords ||
+      !Number.isFinite(coords.lat) ||
+      !Number.isFinite(coords.lng)
+    ) {
+      return false;
+    }
+
+    latitude = coords.lat;
+    longitude = coords.lng;
     locationDescription = labelValue || description;
+
     return true;
   };
 
-  const tryEntityResolve = async (entityValue, labelValue, description) => {
+  const tryEntityLocation = async (entityValue, labelValue, description) => {
     if (!entityValue) return false;
+
     const entityQid = entityValue.split('/').pop();
-    const resolved  = await resolveEntityCoordinates(entityQid, { con });
-    if (!resolved) return false;
-    latitude = resolved.lat; longitude = resolved.lng;
+    const coords = await resolveEntityCoordinates(entityQid, { con });
+
+    if (
+      !coords ||
+      !Number.isFinite(coords.lat) ||
+      !Number.isFinite(coords.lng)
+    ) {
+      return false;
+    }
+
+    latitude = coords.lat;
+    longitude = coords.lng;
     locationDescription = labelValue || description;
+
     return true;
   };
 
-  // 1. P740 — location of formation (inline)
-  if (!tryInline(row.formationPlaceCoords?.value, row.formationPlaceLabel?.value, 'Formation location'))
-  // 2. P276 — physical location (inline)
-  if (!tryInline(row.locationPlaceCoords?.value,  row.locationPlaceLabel?.value,  'Location'))
-  // 3. P131 — administrative territory (inline)
-  if (!tryInline(row.adminPlaceCoords?.value,     row.adminPlaceLabel?.value,     'Administrative location'))
-       // 4. P17 — direct country (inline)
-     if (!tryInline(row.directCountryCoords?.value,  row.directCountryLabel?.value,  'Country'))
-     // 5. P495 — country of origin (inline)
-     if (!tryInline(row.countryPlaceCoords?.value,   row.countryPlaceLabel?.value,   'Country of origin')) {
-       // No inline coords found — try entity resolution in the same order
-       const resolved =
-         await tryEntityResolve(row.formationPlace?.value,  row.formationPlaceLabel?.value,  'Formation location') ||
-         await tryEntityResolve(row.locationPlace?.value,   row.locationPlaceLabel?.value,   'Location')           ||
-         await tryEntityResolve(row.adminPlace?.value,      row.adminPlaceLabel?.value,      'Administrative location') ||
-         // 6. P361 — part of: resolve the parent entity's own coordinates
-         await tryEntityResolve(row.partOfPlace?.value,     row.partOfPlaceLabel?.value,     'Parent institution')  ||
-         await tryEntityResolve(row.directCountry?.value,   row.directCountryLabel?.value,   'Country')             ||
-         await tryEntityResolve(row.countryPlace?.value,    row.countryPlaceLabel?.value,    'Country of origin');
+  // First try coordinates embedded directly in the SPARQL results.
 
-    if (resolved) con?.log(`[wikidata] resolved location via entity lookup: ${locationDescription}`);
-    else con?.warn(`[wikidata] no location resolved for ${qid} — pin will have lat/lng 0`);
+  const inlineLocations = [
+    [
+      row.formationPlaceCoords?.value,
+      row.formationPlaceLabel?.value,
+      'Formation location',
+    ],
+    [
+      row.locationPlaceCoords?.value,
+      row.locationPlaceLabel?.value,
+      'Location',
+    ],
+    [
+      row.adminPlaceCoords?.value,
+      row.adminPlaceLabel?.value,
+      'Administrative location',
+    ],
+    [
+      row.directCountryCoords?.value,
+      row.directCountryLabel?.value,
+      'Country',
+    ],
+    [
+      row.countryPlaceCoords?.value,
+      row.countryPlaceLabel?.value,
+      'Country of origin',
+    ],
+  ];
+
+  for (const [coordsValue, labelValue, description] of inlineLocations) {
+    if (tryInlineLocation(coordsValue, labelValue, description)) {
+      locationResolved = true;
+      break;
+    }
   }
 
-  // ── Build pins ────────────────────────────────────────────────────────────
+  // If no inline coordinates exist, resolve the related entities themselves.
+
+  if (!locationResolved) {
+    const entityLocations = [
+      [
+        row.formationPlace?.value,
+        row.formationPlaceLabel?.value,
+        'Formation location',
+      ],
+      [
+        row.locationPlace?.value,
+        row.locationPlaceLabel?.value,
+        'Location',
+      ],
+      [
+        row.adminPlace?.value,
+        row.adminPlaceLabel?.value,
+        'Administrative location',
+      ],
+      [
+        row.partOfPlace?.value,
+        row.partOfPlaceLabel?.value,
+        'Parent institution',
+      ],
+      [
+        row.directCountry?.value,
+        row.directCountryLabel?.value,
+        'Country',
+      ],
+      [
+        row.countryPlace?.value,
+        row.countryPlaceLabel?.value,
+        'Country of origin',
+      ],
+    ];
+
+    for (const [entityValue, labelValue, description] of entityLocations) {
+      if (await tryEntityLocation(entityValue, labelValue, description)) {
+        locationResolved = true;
+        break;
+      }
+    }
+
+    if (locationResolved) {
+      con?.log(
+        `[wikidata] resolved artificial agent location: ${locationDescription}`
+      );
+    } else {
+      con?.warn(
+        `[wikidata] no direct location resolved for ${qid}`
+      );
+    }
+  }
+
+  const inceptionYear = row.inceptionDate?.value
+    ? datePartToYear(parseSparqlDate(row.inceptionDate.value))
+    : null;
+
   const pins = [];
 
   if (row.inceptionDate?.value) {
-    const datePart      = parseSparqlDate(row.inceptionDate.value);
-    const inceptionYear = datePartToYear(datePart);
-    if (inceptionYear) {
+    const datePart = parseSparqlDate(row.inceptionDate.value);
+    const year = datePartToYear(datePart);
+
+    if (Number.isInteger(year)) {
       pins.push({
-        title:        `${resolvedName} — Created`,
-        description:  `${resolvedName} created / first deployed in ${locationDescription}.`,
-        year:         inceptionYear,
-        date:         { start: datePart, end: null },
-        latitude,     longitude,
-        category:     'artificialAgents',
+        title: `${resolvedName} — Created`,
+        description:
+          `${resolvedName} created / first deployed in ${locationDescription}.`,
+        year,
+        date: { start: datePart, end: null },
+        latitude,
+        longitude,
+        category: 'artificialAgents',
         significance: 'national',
-        source:       'Wikidata SPARQL',
-        wikipedia_url: wikipediaUrl,
+        source: 'Wikidata SPARQL',
+        links: [{ label: 'Wikipedia', url: wikipediaUrl }],
       });
     }
   }
 
   if (row.endDate?.value) {
     const datePart = parseSparqlDate(row.endDate.value);
-    const endYear  = datePartToYear(datePart);
-    if (endYear) {
+    const year = datePartToYear(datePart);
+
+    if (Number.isInteger(year)) {
       pins.push({
-        title:        `${resolvedName} — Ended`,
-        description:  `${resolvedName} decommissioned / dissolved.`,
-        year:         endYear,
-        date:         { start: datePart, end: null },
-        latitude,     longitude,
-        category:     'artificialAgents',
+        title: `${resolvedName} — Ended`,
+        description: `${resolvedName} decommissioned / dissolved.`,
+        year,
+        date: { start: datePart, end: null },
+        latitude,
+        longitude,
+        category: 'artificialAgents',
         significance: 'national',
-        source:       'Wikidata SPARQL',
-        wikipedia_url: wikipediaUrl,
+        source: 'Wikidata SPARQL',
+        links: [{ label: 'Wikipedia', url: wikipediaUrl }],
       });
     }
   }
 
-  // If no dated pins but we have a location, make an undated presence pin
-  if (pins.length === 0 && (latitude !== 0 || longitude !== 0)) {
+  // If there are no dates but a location is known, create a presence Pin.
+
+  if (pins.length === 0 && locationResolved) {
     pins.push({
-      title:        resolvedName,
-      description:  `${resolvedName} — ${locationDescription}.`,
-      year:         new Date().getFullYear(),
-      date:         null,
-      latitude,     longitude,
-      category:     'artificialAgents',
+      title: resolvedName,
+      description: `${resolvedName} — ${locationDescription}.`,
+      year: new Date().getFullYear(),
+      date: null,
+      latitude,
+      longitude,
+      category: 'artificialAgents',
       significance: 'national',
-      source:       'Wikidata SPARQL',
-      wikipedia_url: wikipediaUrl,
+      source: 'Wikidata SPARQL',
+      links: [{ label: 'Wikipedia', url: wikipediaUrl }],
     });
   }
 
-   const inceptionYear = row.inceptionDate?.value
-     ? datePartToYear(parseSparqlDate(row.inceptionDate.value))
-     : null;
-   return { pins, agentName: resolvedName, wikipediaUrl, locationResolved: (latitude !== 0 || longitude !== 0), inceptionYear };
+  return {
+    pins,
+    agentName: resolvedName,
+    wikipediaUrl,
+    locationResolved,
+    inceptionYear,
+  };
 }
 
 // ── Convex hull utility ───────────────────────────────────────────────────────
@@ -1772,73 +1968,164 @@ export function computeConvexHull(latLngPoints) {
   return hull.length >= 3 ? hull : null;
 }
 
-// ── Phenomena spread pins ─────────────────────────────────────────────────────
+// ── Phenomena spread Pin-draft builder ────────────────────────────────────────
+//
 // Queries for sub-events and affected locations of a phenomenon.
-// Casts a wide net: parts of, located at, facets of.
+//
 // Returns { pins, phenomenonName, wikipediaUrl }.
-export async function buildPhenomenaSpreadPins(qid, phenomenonName, { con } = {}) {
-  con?.log(`[wikidata] fetching phenomena spread for ${qid} (${phenomenonName})…`);
+// The returned Pins are drafts only: IDs, Groups, provenance and
+// location finalisation belong to the shared application pipeline.
 
-  const sparql = `SELECT ?subEvent ?subEventLabel ?coords ?pointInTime ?startDate WHERE {`
-    + ` { ?subEvent wdt:P361  wd:${qid} . ?subEvent wdt:P625 ?coords . }`
-    + ` UNION { wd:${qid} wdt:P276 ?subEvent . ?subEvent wdt:P625 ?coords . }`
-    + ` UNION { ?subEvent wdt:P276  wd:${qid} . ?subEvent wdt:P625 ?coords . }`
-    + ` UNION { ?subEvent wdt:P1269 wd:${qid} . ?subEvent wdt:P625 ?coords . }`
-    + ` OPTIONAL { ?subEvent wdt:P585 ?pointInTime }`
-    + ` OPTIONAL { ?subEvent wdt:P580 ?startDate }`
-    + ` SERVICE wikibase:label { bd:serviceParam wikibase:language "[AUTO_LANGUAGE],en" }`
-    + ` } LIMIT 40`;
+export async function buildPhenomenaSpreadPins(
+  qid,
+  phenomenonName,
+  { con } = {}
+) {
+  con?.log(
+    `[wikidata] fetching phenomena spread for ${qid} (${phenomenonName})…`
+  );
 
-  const parseYear = (isoString) => {
-    if (!isoString) return null;
-    const match = isoString.match(/^(-?\d+)/);
-    return match ? parseInt(match[1], 10) : null;
-  };
+  const sparql = `
+    SELECT DISTINCT
+      ?subEvent
+      ?subEventLabel
+      ?coords
+      ?pointInTime
+      ?startDate
+    WHERE {
+      {
+        ?subEvent wdt:P361 wd:${qid} .
+        ?subEvent wdt:P625 ?coords .
+      }
+      UNION
+      {
+        wd:${qid} wdt:P276 ?subEvent .
+        ?subEvent wdt:P625 ?coords .
+      }
+      UNION
+      {
+        ?subEvent wdt:P276 wd:${qid} .
+        ?subEvent wdt:P625 ?coords .
+      }
+      UNION
+      {
+        ?subEvent wdt:P1269 wd:${qid} .
+        ?subEvent wdt:P625 ?coords .
+      }
+
+      OPTIONAL { ?subEvent wdt:P585 ?pointInTime . }
+      OPTIONAL { ?subEvent wdt:P580 ?startDate . }
+
+      SERVICE wikibase:label {
+        bd:serviceParam wikibase:language "[AUTO_LANGUAGE],en".
+      }
+    }
+    LIMIT 40
+  `;
 
   try {
-    const endpointUrl = `https://query.wikidata.org/sparql?query=${encodeURIComponent(sparql)}&format=json`;
-    con?.log(`[wikidata] buildPhenomenaSpreadPins URL length: ${endpointUrl.length}`);
-    const response = await fetch(endpointUrl, { headers: { Accept: 'application/sparql-results+json' } });
-    if (!response.ok) throw new Error(`SPARQL ${response.status}: ${response.statusText}`);
-    const data = await response.json();
-    const rows = data.results?.bindings || [];
-    con?.log(`[wikidata] buildPhenomenaSpreadPins: ${rows.length} row(s) for ${phenomenonName}`);
+    // Use the shared SPARQL runner rather than maintaining a separate
+    // HTTP request and error-handling implementation.
+    const rows = await runSparql(sparql, { con });
+
+    con?.log(
+      `[wikidata] phenomena spread: ${rows.length} row(s) for ${phenomenonName}`
+    );
 
     const wikipediaUrl = await resolveWikipediaUrl(qid, { con });
-
     const pins = [];
+    const seen = new Set();
+
     for (const row of rows) {
-      const subEventLabel = row.subEventLabel?.value || row.subEvent?.value || '';
-      const rawCoords     = row.coords?.value        || '';
-      if (!rawCoords) continue;
+      const subEventUri = row.subEvent?.value || '';
+      const subEventLabel =
+        row.subEventLabel?.value ||
+        subEventUri.split('/').pop() ||
+        'Related event';
 
-      const coordParts = rawCoords.replace('Point(', '').replace(')', '').split(' ');
-      const longitude  = parseFloat(coordParts[0]);
-      const latitude   = parseFloat(coordParts[1]);
-      if (isNaN(latitude) || isNaN(longitude)) continue;
+      const coords = parseCoordinate(row.coords?.value);
 
-      const rawPoint  = row.pointInTime?.value || null;
-      const rawStart  = row.startDate?.value   || null;
-      const year      = parseYear(rawPoint) || parseYear(rawStart) || null;
+      if (
+        !coords ||
+        !Number.isFinite(coords.lat) ||
+        !Number.isFinite(coords.lng) ||
+        coords.lat < -90 ||
+        coords.lat > 90 ||
+        coords.lng < -180 ||
+        coords.lng > 180
+      ) {
+        continue;
+      }
+
+      const rawDate =
+        row.pointInTime?.value ||
+        row.startDate?.value ||
+        null;
+
+      const parsedDate = rawDate
+        ? parseSparqlDate(rawDate)
+        : null;
+
+      // Reject malformed dates, but retain year zero as a valid year.
+      const datePart =
+        parsedDate &&
+        parsedDate.year !== '' &&
+        Number.isFinite(Number(parsedDate.year))
+          ? parsedDate
+          : null;
+
+      const year = datePart
+        ? datePartToYear(datePart)
+        : new Date().getFullYear();
+
+      // Avoid producing duplicate drafts from repeated SPARQL rows.
+      const duplicateKey = [
+        subEventUri,
+        coords.lat,
+        coords.lng,
+        rawDate || '',
+      ].join('|');
+
+      if (seen.has(duplicateKey)) continue;
+      seen.add(duplicateKey);
 
       pins.push({
-        title:        `${phenomenonName} — ${subEventLabel}`,
-        description:  `Part of ${phenomenonName}: ${subEventLabel}.`,
-        year:         year || new Date().getFullYear(),
-        date:         { start: rawPoint || rawStart || null, end: null },
-        latitude,
-        longitude,
-        category:     'phenomena',
+        title: `${phenomenonName} — ${subEventLabel}`,
+        description: `Part of ${phenomenonName}: ${subEventLabel}.`,
+        year,
+        date: datePart
+          ? { start: datePart, end: null }
+          : null,
+        latitude: coords.lat,
+        longitude: coords.lng,
+        category: 'phenomena',
         significance: 'national',
-        source:       'Wikidata SPARQL',
-        wikipedia_url: wikipediaUrl || null,
+        source: 'Wikidata SPARQL',
+        links: wikipediaUrl
+          ? [{ label: 'Wikipedia', url: wikipediaUrl }]
+          : [],
       });
     }
 
-    con?.log(`[wikidata] buildPhenomenaSpreadPins: ${pins.length} mappable pin(s) for ${phenomenonName}`);
-    return { pins, phenomenonName, wikipediaUrl };
+    con?.log(
+      `[wikidata] phenomena spread: ${pins.length} Pin draft(s) for ${phenomenonName}`
+    );
+
+    return {
+      pins,
+      phenomenonName,
+      wikipediaUrl,
+    };
+
   } catch (err) {
-    con?.warn(`[wikidata] buildPhenomenaSpreadPins failed for ${qid}: ${err.message}`);
-    return { pins: [], phenomenonName, wikipediaUrl: null };
+    con?.warn(
+      `[wikidata] phenomena spread failed for ${qid}: ${err.message}`
+    );
+
+    return {
+      pins: [],
+      phenomenonName,
+      wikipediaUrl: null,
+    };
   }
 }
